@@ -1,0 +1,113 @@
+{
+  "corpus": {
+    "source": "luohui1/CETPath (data-v1)",
+    "paper_count": 68,
+    "year_range": [
+      2015,
+      2026
+    ],
+    "note": "Aggregate statistical metrics only; no copyrighted exam prose is included."
+  },
+  "question_counts": {
+    "listening": {
+      "count": 68,
+      "mean": 25.0,
+      "p10": 25.0,
+      "p50": 25.0,
+      "p90": 25.0
+    },
+    "reading_a": {
+      "count": 68,
+      "mean": 10.0,
+      "p10": 10.0,
+      "p50": 10.0,
+      "p90": 10.0
+    },
+    "reading_b": {
+      "count": 68,
+      "mean": 10.0,
+      "p10": 10.0,
+      "p50": 10.0,
+      "p90": 10.0
+    },
+    "reading_c": {
+      "count": 68,
+      "mean": 10.0,
+      "p10": 10.0,
+      "p50": 10.0,
+      "p90": 10.0
+    }
+  },
+  "answer_key_distribution": {
+    "listening_mcq": {
+      "A": 0.2565,
+      "B": 0.2441,
+      "C": 0.2412,
+      "D": 0.2582
+    },
+    "reading_c_mcq": {
+      "A": 0.2603,
+      "B": 0.2456,
+      "C": 0.25,
+      "D": 0.2441
+    }
+  },
+  "length_and_readability": {
+    "reading_a_section_words": {
+      "count": 64,
+      "mean": 375.52,
+      "p10": 355.3,
+      "p50": 377.5,
+      "p90": 394.1
+    },
+    "reading_b_section_words": {
+      "count": 62,
+      "mean": 1456.65,
+      "p10": 1416.7,
+      "p50": 1461.0,
+      "p90": 1489.6
+    },
+    "reading_c_section_words": {
+      "count": 64,
+      "mean": 1415.11,
+      "p10": 1348.3,
+      "p50": 1419.0,
+      "p90": 1490.8
+    },
+    "reading_c_flesch_kincaid_grade": {
+      "count": 0,
+      "mean": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    },
+    "reading_c_avg_sentence_words": {
+      "count": 0,
+      "mean": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    },
+    "reading_c_lexical_diversity_ttr": {
+      "count": 64,
+      "mean": 0.4,
+      "p10": 0.37,
+      "p50": 0.4,
+      "p90": 0.43
+    },
+    "reading_c_complex_word_ratio": {
+      "count": 64,
+      "mean": 0.16,
+      "p10": 0.14,
+      "p50": 0.17,
+      "p90": 0.19
+    },
+    "translation_chinese_chars": {
+      "count": 0,
+      "mean": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    }
+  }
+}

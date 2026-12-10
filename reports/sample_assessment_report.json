@@ -1,0 +1,154 @@
+{
+  "exam_id": "cet6-mock-demo-001",
+  "exam_title": "CET-6 Original Mock Exam (Digital Transformation & Sustainable Urban Living)",
+  "overall_score": 92.73,
+  "grade": "A",
+  "passed": true,
+  "quality_gates": {
+    "overall_min": true,
+    "structural_compliance_min": true,
+    "length_and_pacing_min": true,
+    "lexical_and_readability_min": true,
+    "distractor_and_answer_quality_min": true,
+    "originality_and_authenticity_min": true
+  },
+  "dimensions": {
+    "structural_compliance": {
+      "score": 100.0,
+      "weight": 0.25,
+      "is_valid": true,
+      "error_count": 0,
+      "warning_count": 0,
+      "errors": [],
+      "warnings": []
+    },
+    "length_and_pacing": {
+      "score": 83.59,
+      "weight": 0.2,
+      "details": {
+        "listening.long_conversations": {
+          "actual_avg_words": 271.0,
+          "target_range": [
+            240,
+            360
+          ],
+          "score": 100.0
+        },
+        "listening.passages": {
+          "actual_avg_words": 171.0,
+          "target_range": [
+            200,
+            300
+          ],
+          "score": 71.0
+        },
+        "listening.lectures": {
+          "actual_avg_words": 298.0,
+          "target_range": [
+            320,
+            480
+          ],
+          "score": 86.25
+        },
+        "reading_a_banked_cloze": {
+          "actual_words": 251,
+          "target_range": [
+            220,
+            340
+          ],
+          "score": 100.0
+        },
+        "reading_b_matching": {
+          "actual_words": 684,
+          "target_range": [
+            950,
+            1450
+          ],
+          "score": 44.0
+        },
+        "reading_c_careful": {
+          "actual_avg_words": 331.0,
+          "target_range": [
+            360,
+            520
+          ],
+          "score": 83.89
+        },
+        "translation_chinese": {
+          "actual_zh_chars": 221,
+          "target_range": [
+            160,
+            240
+          ],
+          "score": 100.0
+        }
+      }
+    },
+    "lexical_and_readability": {
+      "score": 80.06,
+      "weight": 0.2,
+      "details": {
+        "flesch_kincaid_grade": 17.73,
+        "target_fk_range": [
+          10.0,
+          13.8
+        ],
+        "avg_sentence_words": 22.55,
+        "lexical_diversity_ttr": 0.6587,
+        "complex_word_ratio": 0.3156
+      }
+    },
+    "distractor_and_answer_quality": {
+      "score": 100.0,
+      "weight": 0.2,
+      "details": {
+        "mcq_count": 35,
+        "answer_distribution": {
+          "A": 9,
+          "B": 9,
+          "C": 9,
+          "D": 8
+        },
+        "longest_is_correct_ratio": 0.0,
+        "duplicate_option_questions": 0,
+        "explanation_coverage": 1.0
+      }
+    },
+    "originality_and_authenticity": {
+      "score": 100.0,
+      "weight": 0.15,
+      "details": {
+        "corpus_6gram_overlap": 0.0,
+        "reading_b_verbatim_copies": 0,
+        "translation_zh_ratio": 0.9364,
+        "authenticity_subscore": 100.0
+      }
+    }
+  },
+  "recommendations": [
+    {
+      "dimension": "length_and_pacing",
+      "rule_id": "calibrate_length_listening_passages",
+      "severity": "high",
+      "message": "Listening passages avg length is 171.0 words; target 200-300 words per item."
+    },
+    {
+      "dimension": "length_and_pacing",
+      "rule_id": "calibrate_length_reading_b",
+      "severity": "high",
+      "message": "Reading B Long Reading is 684 words; target 950-1450 words."
+    },
+    {
+      "dimension": "length_and_pacing",
+      "rule_id": "calibrate_length_reading_c",
+      "severity": "high",
+      "message": "Reading C Careful Reading avg length is 331.0 words/passage; target 360-520 words."
+    },
+    {
+      "dimension": "lexical_and_readability",
+      "rule_id": "calibrate_readability_grade",
+      "severity": "high",
+      "message": "Flesch-Kincaid grade is 17.73 (target 10.0-13.8). Adjust academic vocabulary and clause complexity."
+    }
+  ]
+}

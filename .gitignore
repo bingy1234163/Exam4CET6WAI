@@ -1,0 +1,20 @@
+# Downloaded raw copyrighted past exams & audio (never commit!)
+data/raw/
+data/audio/
+data/normalized/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

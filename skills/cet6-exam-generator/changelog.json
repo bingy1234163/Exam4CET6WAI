@@ -1,0 +1,21 @@
+[
+  {
+    "from_version": "1.0.0",
+    "to_version": "1.1.0",
+    "timestamp": "2026-12-10T07:41:14.381758+00:00",
+    "reports_analyzed": 1,
+    "avg_score_before": 92.73,
+    "diagnosed_rule_ids": [
+      "calibrate_length_listening_passages",
+      "calibrate_length_reading_b",
+      "calibrate_length_reading_c",
+      "calibrate_readability_grade"
+    ],
+    "added_rules": [
+      "- **Listening Passages Length:** Keep each listening passage strictly within **200–300 words**.",
+      "- **Reading B Long Reading Length:** Total passage length across paragraphs A–K/O must be **950–1,450 words**.",
+      "- **Reading C Careful Reading Length:** Each of the 2 passages must be **360–520 words** across 3–5 cohesive paragraphs.",
+      "- **Readability Band Enforcement:** Target a Flesch-Kincaid Grade Level of **10.5–13.5** in Reading C and Listening Lectures using balanced complex clauses (17–24 words/sentence) rather than overly simple sentences."
+    ]
+  }
+]
