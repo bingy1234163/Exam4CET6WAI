@@ -158,5 +158,31 @@ class TestSkillEnhancerAndCLI(unittest.TestCase):
             )
 
 
+class TestLLMProviderResolution(unittest.TestCase):
+    def test_prefers_kimi_then_falls_back_to_deepseek(self) -> None:
+        import os
+        from unittest.mock import patch
+        from cet6_studio.llm_client import resolve_llm_config
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(resolve_llm_config())
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "ds-test"}, clear=True):
+            cfg = resolve_llm_config()
+            self.assertIsNotNone(cfg)
+            self.assertEqual(cfg[0], "deepseek")
+            self.assertIn("deepseek.com", cfg[2])
+
+        with patch.dict(
+            os.environ,
+            {"KIMI_API_KEY": "kimi-test", "DEEPSEEK_API_KEY": "ds-test"},
+            clear=True,
+        ):
+            cfg = resolve_llm_config()
+            self.assertIsNotNone(cfg)
+            self.assertEqual(cfg[0], "kimi")
+            self.assertIn("moonshot.cn", cfg[2])
+
+
 if __name__ == "__main__":
     unittest.main()

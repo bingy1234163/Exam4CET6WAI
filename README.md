@@ -27,7 +27,7 @@ python3 -m cet6_studio benchmark
 python3 -m cet6_studio init-skill
 
 # 5. Generate an original CET-6 mock exam
-#    - Uses OpenAI-compatible LLM automatically when OPENAI_API_KEY is set
+#    - Uses Kimi (KIMI_API_KEY) or DeepSeek (DEEPSEEK_API_KEY) automatically when set
 #    - Falls back to deterministic offline generator otherwise
 python3 -m cet6_studio generate --output examples/sample_generated_exam.json
 
@@ -40,14 +40,21 @@ python3 -m cet6_studio assess \
 python3 -m cet6_studio enhance-skill --reports reports/sample_assessment_report.json
 ```
 
-### LLM Configuration (Optional)
+### LLM Configuration (Kimi Primary, DeepSeek Fallback)
 
-To generate exams or synthesize skill rules with an LLM, set:
+To generate exams, run AI writing grading, or synthesize skill rules with an LLM, configure **Kimi (Moonshot AI)** (preferred) or **DeepSeek** (fallback):
 
 ```bash
-export OPENAI_API_KEY="your-key"
-export OPENAI_BASE_URL="https://api.openai.com/v1"   # optional (supports DeepSeek, Qwen, OpenRouter, etc.)
-export OPENAI_MODEL="gpt-4.1-mini"                   # optional
+# Option A: Kimi (Moonshot AI — primary)
+export KIMI_API_KEY="your-kimi-key"                  # or MOONSHOT_API_KEY
+export KIMI_BASE_URL="https://api.moonshot.cn/v1"    # optional
+export KIMI_MODEL="kimi-k2-turbo-preview"            # optional
+
+# Option B: DeepSeek (fallback if KIMI_API_KEY is not set)
+export DEEPSEEK_API_KEY="your-deepseek-key"
+export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"  # optional
+export DEEPSEEK_MODEL="deepseek-chat"                   # optional
+
 python3 -m cet6_studio generate --mode llm --topic "AI Governance and Green Energy"
 ```
 

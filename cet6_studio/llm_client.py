@@ -1,13 +1,51 @@
-"""Lightweight zero-dependency OpenAI-compatible HTTP client."""
+"""Lightweight zero-dependency HTTP client for Kimi (Moonshot AI) with DeepSeek fallback."""
 
 import json
 import os
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+
+DEFAULT_KIMI_BASE_URL = "https://api.moonshot.cn/v1"
+DEFAULT_KIMI_MODEL = "kimi-k2-turbo-preview"
+
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+
+
+def resolve_llm_config(model: Optional[str] = None) -> Optional[Tuple[str, str, str, str]]:
+    """Resolve (provider, api_key, base_url, model) preferring Kimi, then DeepSeek."""
+    kimi_key = (
+        os.environ.get("KIMI_API_KEY", "").strip()
+        or os.environ.get("MOONSHOT_API_KEY", "").strip()
+    )
+    if kimi_key:
+        base_url = (
+            os.environ.get("KIMI_BASE_URL", "").strip()
+            or os.environ.get("MOONSHOT_BASE_URL", "").strip()
+            or DEFAULT_KIMI_BASE_URL
+        ).rstrip("/")
+        chosen_model = (
+            model
+            or os.environ.get("KIMI_MODEL", "").strip()
+            or os.environ.get("MOONSHOT_MODEL", "").strip()
+            or DEFAULT_KIMI_MODEL
+        )
+        return ("kimi", kimi_key, base_url, chosen_model)
+
+    deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if deepseek_key:
+        base_url = (
+            os.environ.get("DEEPSEEK_BASE_URL", "").strip() or DEFAULT_DEEPSEEK_BASE_URL
+        ).rstrip("/")
+        chosen_model = model or os.environ.get("DEEPSEEK_MODEL", "").strip() or DEFAULT_DEEPSEEK_MODEL
+        return ("deepseek", deepseek_key, base_url, chosen_model)
+
+    return None
 
 
 def is_llm_configured() -> bool:
-    return bool(os.environ.get("OPENAI_API_KEY", "").strip())
+    return resolve_llm_config() is not None
 
 
 def chat_completion(
@@ -17,15 +55,14 @@ def chat_completion(
     response_format_json: bool = False,
     timeout: int = 180,
 ) -> str:
-    """Call an OpenAI-compatible /chat/completions endpoint and return assistant text."""
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key:
+    """Call Kimi (primary) or DeepSeek (fallback) /chat/completions and return assistant text."""
+    resolved = resolve_llm_config(model=model)
+    if not resolved:
         raise RuntimeError(
-            "OPENAI_API_KEY is not set. Set OPENAI_API_KEY (and optionally OPENAI_BASE_URL / OPENAI_MODEL) "
-            "or use --mode offline."
+            "No LLM API key is set. Set KIMI_API_KEY (or MOONSHOT_API_KEY) for Kimi, "
+            "or DEEPSEEK_API_KEY for DeepSeek, or use --mode offline."
         )
-    base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    chosen_model = model or os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
+    _provider, api_key, base_url, chosen_model = resolved
 
     payload: Dict[str, Any] = {
         "model": chosen_model,
