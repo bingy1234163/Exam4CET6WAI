@@ -2,6 +2,14 @@
 data/raw/
 data/audio/
 data/normalized/
+data/*.db
+data/*.db-*
+
+# Frontend artifacts
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env*.local
 
 # Python artifacts
 __pycache__/

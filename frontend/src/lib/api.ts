@@ -1,0 +1,129 @@
+import type {
+  ChatContextPayload,
+  ChatMessage,
+  MistakeItem,
+  PdcaRoiResponse,
+  RubricResult,
+  ScoreAnalytics,
+  StudyPlan,
+  UserProfile,
+  VocabCard,
+} from "./types";
+
+const API_BASE = "";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`API ${res.status}: ${text}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getProfile: () => request<UserProfile>("/api/profile"),
+  updateProfile: (body: Partial<UserProfile>) =>
+    request<UserProfile>("/api/profile", { method: "PUT", body: JSON.stringify(body) }),
+
+  getPdcaRoi: () => request<PdcaRoiResponse>("/api/pdca/roi"),
+  getPlan: () => request<StudyPlan>("/api/plan"),
+  regeneratePlan: (body: { target_score?: number; exam_date?: string; avg_daily_minutes?: number }) =>
+    request<StudyPlan>("/api/plan/generate", { method: "POST", body: JSON.stringify(body) }),
+  toggleTask: (taskId: string, completed: boolean) =>
+    request<StudyPlan>(`/api/plan/tasks/${taskId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ completed }),
+    }),
+
+  getAnalytics: () => request<ScoreAnalytics>("/api/analytics/scores"),
+  getDrilldown: (params: { section?: string; error_type?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.section) qs.set("section", params.section);
+    if (params.error_type) qs.set("error_type", params.error_type);
+    return request<{
+      count: number;
+      mistakes: MistakeItem[];
+      suggested_chat_prompt: string;
+    }>(`/api/analytics/drilldown?${qs.toString()}`);
+  },
+
+  listExams: () =>
+    request<{ exams: { id: string; title: string; source: string; quality_score: number }[] }>("/api/exams"),
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getExam: (examId: string) => request<{ id: string; title: string; quality_score: number; payload: any }>(`/api/exams/${examId}`),
+
+  submitMcq: (body: {
+    exam_id: string;
+    section: "listening" | "reading";
+    subsection: string;
+    answers: Record<string, string>;
+    duration_sec: number;
+  }) =>
+    request<{
+      attempt_id: string;
+      correct_count: number;
+      total_graded: number;
+      accuracy_pct: number;
+      estimated_total_710: number;
+      results: {
+        question_number: number;
+        user_answer: string;
+        correct_answer: string;
+        is_correct: boolean;
+        explanation: string;
+      }[];
+    }>("/api/practice/submit-mcq", { method: "POST", body: JSON.stringify(body) }),
+
+  gradeWriting: (body: { exam_id: string; prompt: string; essay_text: string; target_band: number }) =>
+    request<RubricResult>("/api/practice/grade-writing", { method: "POST", body: JSON.stringify(body) }),
+
+  gradeTranslation: (body: {
+    exam_id: string;
+    source_chinese: string;
+    translation_text: string;
+    reference_english: string;
+    target_band: number;
+  }) =>
+    request<RubricResult>("/api/practice/grade-translation", { method: "POST", body: JSON.stringify(body) }),
+
+  listMistakes: () => request<{ mistakes: MistakeItem[] }>("/api/mistakes"),
+  redrillMistake: (id: string, selected_answer: string) =>
+    request<{
+      id: string;
+      is_correct: boolean;
+      correct_answer: string;
+      explanation: string;
+      consecutive_correct: number;
+      mastered: boolean;
+    }>(`/api/mistakes/${id}/redrill`, {
+      method: "POST",
+      body: JSON.stringify({ selected_answer }),
+    }),
+
+  listVocab: () => request<{ cards: VocabCard[] }>("/api/vocab"),
+  saveVocab: (body: {
+    word: string;
+    meaning?: string;
+    source_sentence: string;
+    section: string;
+    question_number?: number;
+  }) => request<{ id: string; word: string; status: string }>("/api/vocab", { method: "POST", body: JSON.stringify(body) }),
+  reviewVocab: (id: string, rating: "again" | "hard" | "good" | "easy") =>
+    request<{ id: string; interval_days: number }>(`/api/vocab/${id}/review`, {
+      method: "POST",
+      body: JSON.stringify({ rating }),
+    }),
+
+  getChatHistory: () => request<{ messages: ChatMessage[] }>("/api/chat/history"),
+  sendChat: (body: { message: string; context: ChatContextPayload; voice_mode?: boolean }) =>
+    request<ChatMessage>("/api/chat/message", { method: "POST", body: JSON.stringify(body) }),
+  clearChat: () => request<{ status: string }>("/api/chat/history", { method: "DELETE" }),
+};

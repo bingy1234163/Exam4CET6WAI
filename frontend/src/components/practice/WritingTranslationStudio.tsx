@@ -1,0 +1,164 @@
+"use client";
+
+import React, { useState } from "react";
+import { PenTool, Sparkles } from "lucide-react";
+import { api } from "@/lib/api";
+import type { RubricResult } from "@/lib/types";
+
+interface Props {
+  examId: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  writingData: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  translationData: any;
+  initialSub?: string;
+  onSubmitted: () => void;
+}
+
+export function WritingTranslationStudio({
+  examId,
+  writingData,
+  translationData,
+  initialSub,
+  onSubmitted,
+}: Props) {
+  const [sub, setSub] = useState<"writing" | "translation">(
+    initialSub === "translation" ? "translation" : "writing"
+  );
+  const [essay, setEssay] = useState("");
+  const [translation, setTranslation] = useState("");
+  const [result, setResult] = useState<RubricResult | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const wordCount = (sub === "writing" ? essay : translation)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+
+  const handleGrade = async () => {
+    setLoading(true);
+    try {
+      if (sub === "writing") {
+        const r = await api.gradeWriting({
+          exam_id: examId,
+          prompt: writingData?.prompt || "",
+          essay_text: essay,
+          target_band: 500,
+        });
+        setResult(r);
+      } else {
+        const r = await api.gradeTranslation({
+          exam_id: examId,
+          source_chinese: translationData?.source_chinese || "",
+          translation_text: translation,
+          reference_english: translationData?.reference_english || "",
+          target_band: 500,
+        });
+        setResult(r);
+      }
+      onSubmitted();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => {
+            setSub("writing");
+            setResult(null);
+          }}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+            sub === "writing"
+              ? "bg-indigo-600 text-white"
+              : "bg-white border border-slate-200 text-slate-700"
+          }`}
+        >
+          Writing (15% · 106.5 pts)
+        </button>
+        <button
+          onClick={() => {
+            setSub("translation");
+            setResult(null);
+          }}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+            sub === "translation"
+              ? "bg-indigo-600 text-white"
+              : "bg-white border border-slate-200 text-slate-700"
+          }`}
+        >
+          Translation ZH→EN (15% · 106.5 pts)
+        </button>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 text-sm leading-relaxed text-slate-800">
+          <div className="text-xs font-bold uppercase text-indigo-700 mb-1 flex items-center gap-1.5">
+            <PenTool className="h-3.5 w-3.5" />
+            {sub === "writing" ? "CET-6 Writing Prompt (150–200 words)" : "Chinese Source Passage"}
+          </div>
+          {sub === "writing" ? writingData?.prompt : translationData?.source_chinese}
+        </div>
+
+        <textarea
+          rows={9}
+          value={sub === "writing" ? essay : translation}
+          onChange={(e) => (sub === "writing" ? setEssay(e.target.value) : setTranslation(e.target.value))}
+          placeholder={
+            sub === "writing"
+              ? "Write your CET-6 essay here (target 150–200 words)..."
+              : "Write your English translation here..."
+          }
+          className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-indigo-500 focus:outline-none"
+        />
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-slate-500">
+            Word count: <strong>{wordCount}</strong>{" "}
+            {sub === "writing" && "(CET-6 target: 150–200 words)"}
+          </span>
+          <button
+            disabled={loading || wordCount < 5}
+            onClick={handleGrade}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4" />
+            {loading ? "Grading..." : "Grade & Generate Rubric Diff"}
+          </button>
+        </div>
+      </div>
+
+      {result && (
+        <div className="rounded-xl border-2 border-indigo-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold uppercase text-indigo-600">{result.band}</div>
+              <div className="text-2xl font-bold text-slate-900">
+                {result.score_106_5} <span className="text-sm font-normal text-slate-500">/ 106.5</span>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 max-w-md">{result.summary}</p>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="text-xs font-bold uppercase text-slate-700">Inline Rubric Diff & Live Rewrite Hints</div>
+            {result.diffs.map((d, idx) => (
+              <div key={idx} className="rounded-lg border border-slate-200 p-3 text-xs space-y-1">
+                <div className="text-rose-700 line-through">{d.original}</div>
+                <div className="text-emerald-800 font-semibold">{d.improved}</div>
+                <div className="text-slate-500">{d.reason}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3.5 text-xs">
+            <div className="font-bold text-indigo-900 mb-1">550-Band Upgrade Sample</div>
+            <p className="text-indigo-950 leading-relaxed">{result.upgrade_550_sample}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

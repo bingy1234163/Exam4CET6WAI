@@ -1,0 +1,92 @@
+"""Pydantic schemas for Exam4CET6WAI REST API and typed chat widgets."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    target_score: Optional[int] = Field(default=None, ge=300, le=710)
+    exam_date: Optional[str] = None
+    persona_version: Optional[Literal["V1_CRAMMER", "V2_HIGH_SCORE", "V3_FOUNDATION"]] = None
+    avg_daily_minutes: Optional[int] = Field(default=None, ge=15, le=240)
+    weekday_minutes_map: Optional[Dict[str, int]] = None
+
+
+class DiagnosticSubmission(BaseModel):
+    exam_id: str = "cet6-mock-demo-001"
+    answers: Dict[str, str]
+    duration_sec: int = 600
+
+
+class PlanGenerateRequest(BaseModel):
+    target_score: Optional[int] = Field(default=None, ge=300, le=710)
+    exam_date: Optional[str] = None
+    avg_daily_minutes: Optional[int] = Field(default=None, ge=15, le=240)
+    weekday_minutes_map: Optional[Dict[str, int]] = None
+
+
+class TaskStatusUpdate(BaseModel):
+    completed: bool
+
+
+class McqSubmission(BaseModel):
+    exam_id: str = "cet6-mock-demo-001"
+    section: Literal["listening", "reading"]
+    subsection: str = ""
+    answers: Dict[str, str]
+    duration_sec: int = 300
+
+
+class WritingGradeRequest(BaseModel):
+    exam_id: str = "cet6-mock-demo-001"
+    prompt: str
+    essay_text: str
+    target_band: int = Field(default=425, ge=425, le=600)
+
+
+class TranslationGradeRequest(BaseModel):
+    exam_id: str = "cet6-mock-demo-001"
+    source_chinese: str
+    translation_text: str
+    reference_english: str = ""
+    target_band: int = Field(default=425, ge=425, le=600)
+
+
+class MistakeRedrillRequest(BaseModel):
+    selected_answer: str
+
+
+class VocabCreateRequest(BaseModel):
+    word: str
+    meaning: str = ""
+    source_sentence: str
+    section: str = "reading"
+    question_number: Optional[int] = None
+    audio_ref: Dict[str, Any] = Field(default_factory=dict)
+
+
+class VocabReviewRequest(BaseModel):
+    rating: Literal["again", "hard", "good", "easy"]
+
+
+class ChatContext(BaseModel):
+    active_tab: str = "dashboard"
+    exam_id: str = "cet6-mock-demo-001"
+    section: Optional[str] = None
+    subsection: Optional[str] = None
+    question_number: Optional[int] = None
+    selected_text: Optional[str] = None
+    audio_item_id: Optional[str] = None
+    audio_title: Optional[str] = None
+    audio_script: Optional[str] = None
+    focus_line_index: Optional[int] = None
+    analytics_slice: Optional[Dict[str, Any]] = None
+
+
+class ChatMessageRequest(BaseModel):
+    message: str
+    context: ChatContext = Field(default_factory=ChatContext)
+    voice_mode: bool = False

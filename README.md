@@ -72,6 +72,22 @@ Every CET-6 test exam is scored from **0–100** across **5 weighted dimensions*
 
 ```bash
 python3 -m unittest discover -s tests -v
+PYTHONPATH=. .venv/bin/pytest backend/tests/test_api.py -v
+```
+
+---
+
+## Iteration 1 Responsive Web App (Next.js + FastAPI)
+
+Implements the score-ROI PDCA MVP (`DEV-10` / `DEV-11`): structured Main Panel (PDCA & Daily/Target-Date Plan, Score History/Comparison/Drill-Down, Listening Studio, Reading Trainer, Writing & Translation Rubric Studio, Mistake Book & Context-Linked SRS) paired with a docked **Function-Area Context-Aware AI Chat** supporting voice Q&A, inline audio clip looping, and typed interactive widgets.
+
+```bash
+# 1. Start FastAPI backend (port 8000)
+python3 -m venv .venv && .venv/bin/pip install -r backend/requirements.txt
+PYTHONPATH=. .venv/bin/uvicorn backend.app.main:app --reload --port 8000
+
+# 2. Start Next.js frontend (port 3000, proxies /api/* to :8000)
+cd frontend && npm install && npm run dev
 ```
 
 ---

@@ -1,0 +1,404 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  BookMarked,
+  Headphones,
+  Mic,
+  MicOff,
+  Play,
+  Repeat,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import { useAudioCoordinator } from "@/lib/audio";
+import type { ChatContextPayload, ChatMessage, ChatWidget } from "@/lib/types";
+
+interface Props {
+  context: ChatContextPayload;
+  externalPrompt: { id: number; text: string } | null;
+  onVocabSaved: () => void;
+}
+
+export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Props) {
+  const audio = useAudioCoordinator();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [voiceReply, setVoiceReply] = useState(true);
+  const [listeningMic, setListeningMic] = useState(false);
+  const [drillSelections, setDrillSelections] = useState<Record<string, string>>({});
+  const [savedWords, setSavedWords] = useState<Record<string, boolean>>({});
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastExtIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    api.getChatHistory().then((res) => setMessages(res.messages)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const sendPrompt = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || sending) return;
+    setSending(true);
+    setInput("");
+    const optimistic: ChatMessage = {
+      id: `local-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimistic]);
+    try {
+      const reply = await api.sendChat({
+        message: trimmed,
+        context,
+        voice_mode: voiceReply,
+      });
+      setMessages((prev) => [...prev, reply]);
+      if (voiceReply && reply.audio_clip?.text) {
+        audio.speak(`chat-reply-${reply.id}`, reply.audio_clip.text, {
+          rate: reply.audio_clip.speed || 1.0,
+        });
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    if (externalPrompt && externalPrompt.id !== lastExtIdRef.current) {
+      lastExtIdRef.current = externalPrompt.id;
+      void sendPrompt(externalPrompt.text);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPrompt]);
+
+  const toggleVoiceInput = () => {
+    if (typeof window === "undefined") return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      setInput("Replay the lecture clip and explain the contrast signpost");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.onstart = () => setListeningMic(true);
+    rec.onend = () => setListeningMic(false);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rec.onresult = (e: any) => {
+      const transcript = e.results?.[0]?.[0]?.transcript || "";
+      if (transcript) void sendPrompt(transcript);
+    };
+    rec.start();
+  };
+
+  const renderWidget = (w: ChatWidget, msgId: string, idx: number) => {
+    const wKey = `${msgId}-${idx}`;
+    if (w.type === "listening_clip") {
+      const p = w.payload;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const lines: any[] = p.script_lines || [];
+      return (
+        <div key={wKey} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+              <Headphones className="h-3.5 w-3.5" /> {p.title}
+            </span>
+            {audio.isPlaying && audio.activeSource?.startsWith(`chat-clip-${wKey}`) && (
+              <button
+                onClick={audio.stop}
+                className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+              >
+                <Square className="h-2.5 w-2.5" /> Stop
+              </button>
+            )}
+          </div>
+          <div className="space-y-1 max-h-40 overflow-y-auto">
+            {lines.map((ln) => {
+              const focused = ln.index === p.focus_line_index;
+              return (
+                <div
+                  key={ln.index}
+                  className={`flex items-start justify-between gap-2 rounded p-1.5 text-[11px] ${
+                    focused ? "bg-white border border-indigo-300 font-medium" : "text-slate-700"
+                  }`}
+                >
+                  <span>{ln.text}</span>
+                  <div className="shrink-0 flex gap-1">
+                    <button
+                      onClick={() =>
+                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.9 })
+                      }
+                      className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] text-white"
+                      title="Play line"
+                    >
+                      <Play className="h-2.5 w-2.5" />
+                    </button>
+                    <button
+                      onClick={() =>
+                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.85, loop: true })
+                      }
+                      className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[10px] text-indigo-700"
+                      title="Loop line at 0.85x"
+                    >
+                      <Repeat className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (w.type === "micro_drill") {
+      const p = w.payload;
+      return (
+        <div key={wKey} className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 space-y-2.5">
+          <div className="text-xs font-bold text-emerald-950">{p.title}</div>
+          {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+          {(p.questions || []).map((q: any) => {
+            const qk = `${wKey}-q${q.question_number}`;
+            const chosen = drillSelections[qk];
+            return (
+              <div key={qk} className="rounded bg-white border border-emerald-200 p-2.5 space-y-1.5 text-xs">
+                <div className="font-semibold text-slate-900">
+                  Q{q.question_number}. {q.stem}
+                </div>
+                <div className="grid grid-cols-1 gap-1">
+                  {Object.entries(q.options || {}).map(([k, v]) => (
+                    <button
+                      key={k}
+                      onClick={() => setDrillSelections((prev) => ({ ...prev, [qk]: k }))}
+                      className={`text-left rounded border px-2 py-1 text-[11px] ${
+                        chosen === k
+                          ? k === q.correct_answer
+                            ? "border-emerald-600 bg-emerald-100 font-semibold"
+                            : "border-rose-500 bg-rose-50 font-semibold"
+                          : "border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <strong>{k}.</strong> {String(v)}
+                    </button>
+                  ))}
+                </div>
+                {chosen && (
+                  <div className="text-[11px] text-slate-600 pt-1">
+                    <strong>{chosen === q.correct_answer ? "Correct!" : `Answer: ${q.correct_answer}`}</strong>{" "}
+                    — {q.explanation}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (w.type === "vocab_flashcard") {
+      const p = w.payload;
+      const isSaved = savedWords[wKey] || p.saved;
+      return (
+        <div key={wKey} className="mt-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-amber-950 flex items-center gap-1">
+              <BookMarked className="h-3.5 w-3.5" /> {p.word}
+            </span>
+            <button
+              disabled={isSaved}
+              onClick={async () => {
+                await api.saveVocab({
+                  word: p.word,
+                  meaning: p.meaning,
+                  source_sentence: p.source_sentence,
+                  section: p.section || "reading",
+                });
+                setSavedWords((prev) => ({ ...prev, [wKey]: true }));
+                onVocabSaved();
+              }}
+              className="rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700 disabled:bg-emerald-600"
+            >
+              {isSaved ? "Saved to SRS" : "+ Save to SRS"}
+            </button>
+          </div>
+          <p className="italic text-slate-700">&ldquo;{p.source_sentence}&rdquo;</p>
+        </div>
+      );
+    }
+
+    if (w.type === "pdca_roi_card") {
+      const p = w.payload;
+      return (
+        <div key={wKey} className="mt-2 rounded-lg border border-indigo-200 bg-white p-3 text-xs space-y-1">
+          <div className="flex items-center justify-between font-bold text-indigo-800">
+            <span>ROI Focus: {p.next_focus_area}</span>
+            <span>+{p.expected_gain_pts} pts</span>
+          </div>
+          <div className="text-slate-600">
+            Target: <strong>{p.current_score} → {p.next_level_target}</strong> · {p.days_remaining}d left ({p.phase})
+          </div>
+          <div className="text-[11px] text-slate-500">Material: {p.recommended_action}</div>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  const quickChips = [
+    "What is my highest ROI focus?",
+    "Replay listening clip with loop",
+    "Give me a 3-min micro-drill",
+    "Compare my score history",
+  ];
+
+  return (
+    <aside className="flex h-full flex-col border-l border-slate-200 bg-white">
+      {/* Header + Active Context Badge */}
+      <div className="border-b border-slate-200 p-3.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-indigo-600" />
+            <span className="text-sm font-bold text-slate-900">Context-Aware AI Coach</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                if (voiceReply) audio.stop();
+                setVoiceReply((v) => !v);
+              }}
+              className={`rounded-md p-1.5 text-xs ${
+                voiceReply ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"
+              }`}
+              title={voiceReply ? "Voice replies ON" : "Voice replies OFF"}
+            >
+              {voiceReply ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              onClick={async () => {
+                await api.clearChat();
+                setMessages([]);
+              }}
+              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              title="Clear chat"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 font-medium text-indigo-700">
+            Context: {context.active_tab}
+            {context.section ? ` · ${context.section}` : ""}
+            {context.question_number ? ` · Q${context.question_number}` : ""}
+          </span>
+          {context.selected_text && (
+            <span className="truncate max-w-[200px] rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-800">
+              &ldquo;{context.selected_text}&rdquo;
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        {messages.length === 0 && (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600 space-y-2">
+            <p className="font-semibold text-slate-800">
+              I automatically see your active Main Panel section, audio clip, and score drill-down.
+            </p>
+            <p>Use voice input or click a quick action below to drill down or replay audio.</p>
+          </div>
+        )}
+        {messages.map((m) => (
+          <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+            <div
+              className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                m.role === "user"
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-100 text-slate-900 border border-slate-200"
+              }`}
+            >
+              <div>{m.content}</div>
+              {m.role === "assistant" && m.audio_clip?.text && (
+                <button
+                  onClick={() =>
+                    audio.speak(`chat-msg-${m.id}`, m.audio_clip!.text, {
+                      rate: m.audio_clip!.speed || 1.0,
+                    })
+                  }
+                  className="mt-2 inline-flex items-center gap-1 rounded bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <Volume2 className="h-3 w-3" /> Play Audio Reply
+                </button>
+              )}
+              {(m.widgets || []).map((w, i) => renderWidget(w, m.id, i))}
+            </div>
+          </div>
+        ))}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Quick Chips + Voice/Text Input */}
+      <div className="border-t border-slate-200 p-3 space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          {quickChips.map((chip) => (
+            <button
+              key={chip}
+              onClick={() => sendPrompt(chip)}
+              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendPrompt(input);
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <button
+            type="button"
+            onClick={toggleVoiceInput}
+            className={`rounded-lg p-2 border ${
+              listeningMic
+                ? "border-rose-500 bg-rose-50 text-rose-600 animate-pulse"
+                : "border-slate-300 text-slate-600 hover:bg-slate-50"
+            }`}
+            title="Voice input (Speech-to-Text)"
+          >
+            {listeningMic ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          </button>
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask by text or voice (e.g. Replay lecture clip)..."
+            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            disabled={sending || !input.trim()}
+            type="submit"
+            className="rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
+            aria-label="Send message"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+      </div>
+    </aside>
+  );
+}

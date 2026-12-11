@@ -1,0 +1,291 @@
+"""Function-Area Context-Aware AI Chat with tool-calling & typed inline widgets."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from ..models import ChatContext
+from .analytics import get_drilldown, get_score_analytics
+from .pdca_roi import get_roi_recommendation
+from .planner import get_current_plan
+
+
+def _segment_script(script: str) -> List[Dict[str, Any]]:
+    """Split a listening script into timestamped lines for seekable playback & looping."""
+    raw_lines = [ln.strip() for ln in re.split(r"(?<=[.!?])\s+|\n+", script.strip()) if ln.strip()]
+    lines: List[Dict[str, Any]] = []
+    cursor = 0.0
+    for idx, text in enumerate(raw_lines):
+        word_cnt = max(4, len(text.split()))
+        dur = round(word_cnt / 2.5, 1)  # ~150 wpm CET-6 pace
+        lines.append({"index": idx, "text": text, "start_sec": round(cursor, 1), "end_sec": round(cursor + dur, 1)})
+        cursor += dur
+    return lines
+
+
+def _find_listening_item(conn: sqlite3.Connection, exam_id: str, item_id: Optional[str] = None) -> Dict[str, Any]:
+    row = conn.execute("SELECT payload_json FROM exams WHERE id = ?", (exam_id,)).fetchone()
+    if not row:
+        row = conn.execute("SELECT payload_json FROM exams LIMIT 1").fetchone()
+    if not row:
+        return {"title": "CET-6 Lecture Clip", "script": "Researchers emphasize that careful calibration improves urban sensor accuracy."}
+    payload = json.loads(row["payload_json"])
+    listening = payload.get("sections", {}).get("listening", {})
+    for sub in ("lectures", "long_conversations", "passages"):
+        for item in listening.get(sub, []):
+            if item_id and item.get("id") == item_id:
+                return item
+    # Default to first lecture (highest ROI)
+    lectures = listening.get("lectures", [])
+    return lectures[0] if lectures else {"title": "CET-6 Lecture Clip", "script": "Listen carefully for contrast signposts such as however and nevertheless."}
+
+
+def _build_micro_drill_widget(conn: sqlite3.Connection, exam_id: str, section_hint: str) -> Dict[str, Any]:
+    row = conn.execute("SELECT payload_json FROM exams WHERE id = ?", (exam_id,)).fetchone()
+    if not row:
+        row = conn.execute("SELECT payload_json FROM exams LIMIT 1").fetchone()
+    questions: List[Dict[str, Any]] = []
+    if row:
+        payload = json.loads(row["payload_json"])
+        if section_hint == "listening":
+            items = payload.get("sections", {}).get("listening", {}).get("lectures", [])
+            for item in items[:1]:
+                for q in item.get("questions", [])[:2]:
+                    questions.append(
+                        {
+                            "question_number": q["number"],
+                            "stem": q["stem"],
+                            "options": q["options"],
+                            "correct_answer": q["answer"],
+                            "explanation": q["explanation"],
+                        }
+                    )
+        else:
+            passages = payload.get("sections", {}).get("reading_c_careful", {}).get("passages", [])
+            for p in passages[:1]:
+                for q in p.get("questions", [])[:2]:
+                    questions.append(
+                        {
+                            "question_number": q["number"],
+                            "stem": q["stem"],
+                            "options": q["options"],
+                            "correct_answer": q["answer"],
+                            "explanation": q["explanation"],
+                        }
+                    )
+    return {
+        "type": "micro_drill",
+        "payload": {
+            "title": f"3-Min Targeted Micro-Drill ({section_hint.title()})",
+            "weak_tag": "signpost" if section_hint == "listening" else "inference",
+            "questions": questions,
+        },
+    }
+
+
+def handle_chat_message(
+    conn: sqlite3.Connection,
+    message: str,
+    context: ChatContext,
+    voice_mode: bool = False,
+    user_id: str = "default-user",
+) -> Dict[str, Any]:
+    """Process a context-aware user prompt, dispatch tools, and emit typed widgets + audio."""
+    msg_lower = message.lower()
+    tool_calls: List[Dict[str, Any]] = []
+    widgets: List[Dict[str, Any]] = []
+    audio_clip: Dict[str, Any] = {}
+    reply_parts: List[str] = []
+
+    # 1. Audio replay / listening review intent
+    if any(k in msg_lower for k in ("replay", "audio", "listen", "clip", "loop", "pronounc", "听", "音频", "重播")) or (
+        context.section == "listening" and any(k in msg_lower for k in ("explain", "why", "sentence", "miss"))
+    ):
+        item = _find_listening_item(conn, context.exam_id, context.audio_item_id)
+        script = context.audio_script or item.get("script", "")
+        lines = _segment_script(script)
+        focus_idx = context.focus_line_index if context.focus_line_index is not None else min(2, max(0, len(lines) - 1))
+        tool_calls.append({"tool": "seek_audio", "args": {"item_id": item.get("id", "lec-1"), "focus_line_index": focus_idx}})
+        clip_payload = {
+            "title": context.audio_title or item.get("title", "CET-6 Listening Review Clip"),
+            "script_lines": lines[:8],
+            "focus_line_index": focus_idx,
+            "speed": 0.9,
+        }
+        widgets.append({"type": "listening_clip", "payload": clip_payload})
+        audio_clip = {
+            "text": lines[focus_idx]["text"] if lines else script[:180],
+            "title": clip_payload["title"],
+            "speed": 0.9,
+        }
+        reply_parts.append(
+            f"Loaded the exact listening evidence clip (**{clip_payload['title']}**, line #{focus_idx + 1}). "
+            "Use single-sentence loop or 0.85x speed right inside the card to catch the contrast signpost."
+        )
+
+    # 2. Micro-drill / mistake remediation intent
+    if any(k in msg_lower for k in ("drill", "practice", "quiz", "mistake", "weak", "刷", "错题", "练习")):
+        sec_hint = context.section if context.section in ("listening", "reading") else "listening"
+        tool_calls.append({"tool": "fetch_questions", "args": {"section": sec_hint, "count": 2}})
+        widgets.append(_build_micro_drill_widget(conn, context.exam_id, sec_hint))
+        reply_parts.append(
+            f"Here is a focused **3-minute {sec_hint} micro-drill** targeting your highest-ROI weak pattern. "
+            "Answer inline and I will update your PDCA Act progress."
+        )
+
+    # 3. ROI / Study plan / Next focus intent
+    if any(k in msg_lower for k in ("roi", "plan", "next", "focus", "target", "pdca", "计划", "目标", "重点")):
+        roi = get_roi_recommendation(conn, user_id)
+        plan = get_current_plan(conn, user_id)
+        tool_calls.append({"tool": "get_roi_recommendation", "args": {"user_id": user_id}})
+        top = roi["next_focus_area"]
+        ms = roi["milestone"]
+        widgets.append(
+            {
+                "type": "pdca_roi_card",
+                "payload": {
+                    "current_score": ms["current_score"],
+                    "next_level_target": ms["next_level_target"],
+                    "next_focus_area": top["label"],
+                    "expected_gain_pts": top["expected_gain_pts"],
+                    "days_remaining": plan["days_remaining"],
+                    "phase": plan["phase"],
+                    "recommended_action": roi["selected_materials"][0]["title"],
+                },
+            }
+        )
+        reply_parts.append(
+            f"Your highest-ROI next focus is **{top['label']}** (+{top['expected_gain_pts']} pts potential) "
+            f"to move from **{ms['current_score']} → {ms['next_level_target']}** ({plan['days_remaining']} days remaining, {plan['phase']} phase)."
+        )
+
+    # 4. Score analytics / drill-down intent
+    if any(k in msg_lower for k in ("score", "history", "compare", "analytics", "trend", "分数", "分析", "对比")) or (
+        context.active_tab == "analytics" and not reply_parts
+    ):
+        analytics = get_score_analytics(conn, user_id)
+        drill = get_drilldown(conn, user_id, section=context.section)
+        tool_calls.append({"tool": "get_score_analysis", "args": {"section": context.section}})
+        s = analytics["summary"]
+        top_err = analytics["error_tags"][0]["error_type"] if analytics["error_tags"] else "signpost"
+        reply_parts.append(
+            f"Score trend: **{s['previous_total']} → {s['latest_total']}** ({'+' if s['delta_vs_previous'] >= 0 else ''}{s['delta_vs_previous']} pts), "
+            f"**{s['gap_to_next_target']} pts** away from your next level target (**{s['next_level_target']}**). "
+            f"Top recurring error tag: **{top_err}** ({drill['count']} active mistakes)."
+        )
+        if not widgets:
+            widgets.append(_build_micro_drill_widget(conn, context.exam_id, context.section or "listening"))
+
+    # 5. Vocab save / sentence breakdown intent
+    if context.selected_text or any(k in msg_lower for k in ("word", "vocab", "save", "grammar", "break down", "clause", "词", "句")):
+        snippet = context.selected_text or "Metropolitan authorities view fare structures as a behavioral lever to influence congestion."
+        words = [w for w in re.findall(r"[A-Za-z]{5,}", snippet)]
+        key_word = words[0].lower() if words else "lever"
+        tool_calls.append({"tool": "save_vocab", "args": {"word": key_word, "section": context.section or "reading"}})
+        widgets.append(
+            {
+                "type": "vocab_flashcard",
+                "payload": {
+                    "word": key_word,
+                    "meaning": "CET-6 academic keyword extracted from active context",
+                    "source_sentence": snippet[:200],
+                    "section": context.section or "reading",
+                    "saved": False,
+                },
+            }
+        )
+        reply_parts.append(
+            f"**Context breakdown:** Focus on the main subject-verb core first, then isolate modifiers around **\"{key_word}\"**. "
+            "You can save this directly to your Context-Linked SRS Wordbook below."
+        )
+
+    # 6. Fallback contextual coaching reply
+    if not reply_parts:
+        roi = get_roi_recommendation(conn, user_id)
+        top = roi["next_focus_area"]
+        ctx_desc = f"Main Panel ({context.active_tab}" + (f" · Q{context.question_number}" if context.question_number else "") + ")"
+        reply_parts.append(
+            f"I can see you are in **{ctx_desc}**. Ask me to **replay a listening clip**, **break down a highlighted sentence**, "
+            f"**run a 3-min micro-drill**, or check your **ROI focus ({top['label']})**."
+        )
+        widgets.append(
+            {
+                "type": "pdca_roi_card",
+                "payload": {
+                    "current_score": roi["milestone"]["current_score"],
+                    "next_level_target": roi["milestone"]["next_level_target"],
+                    "next_focus_area": top["label"],
+                    "expected_gain_pts": top["expected_gain_pts"],
+                    "days_remaining": get_current_plan(conn, user_id)["days_remaining"],
+                    "phase": get_current_plan(conn, user_id)["phase"],
+                    "recommended_action": roi["selected_materials"][0]["title"],
+                },
+            }
+        )
+
+    reply_text = " ".join(reply_parts)
+    if voice_mode and not audio_clip:
+        audio_clip = {"text": re.sub(r"\*+", "", reply_text), "title": "AI Coach Voice Reply", "speed": 1.0}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO chat_messages (id, user_id, role, content, context_json, tool_calls_json, widgets_json, audio_clip_json, created_at)
+        VALUES (?, ?, 'user', ?, ?, '[]', '[]', '{}', ?)
+        """,
+        (f"msg-{uuid.uuid4().hex[:8]}", user_id, message, context.model_dump_json(), now_iso),
+    )
+    asst_id = f"msg-{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        """
+        INSERT INTO chat_messages (id, user_id, role, content, context_json, tool_calls_json, widgets_json, audio_clip_json, created_at)
+        VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            asst_id,
+            user_id,
+            reply_text,
+            context.model_dump_json(),
+            json.dumps(tool_calls, ensure_ascii=False),
+            json.dumps(widgets, ensure_ascii=False),
+            json.dumps(audio_clip, ensure_ascii=False),
+            now_iso,
+        ),
+    )
+    conn.execute("UPDATE users SET pdca_stage = 'ACT' WHERE id = ?", (user_id,))
+    conn.commit()
+
+    return {
+        "id": asst_id,
+        "role": "assistant",
+        "content": reply_text,
+        "tool_calls": tool_calls,
+        "widgets": widgets,
+        "audio_clip": audio_clip or None,
+        "created_at": now_iso,
+    }
+
+
+def get_chat_history(conn: sqlite3.Connection, user_id: str = "default-user", limit: int = 40) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC LIMIT ?",
+        (user_id, limit),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "role": r["role"],
+            "content": r["content"],
+            "context": json.loads(r["context_json"] or "{}"),
+            "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
+            "widgets": json.loads(r["widgets_json"] or "[]"),
+            "audio_clip": json.loads(r["audio_clip_json"] or "{}") or None,
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
