@@ -90,3 +90,8 @@ class ChatMessageRequest(BaseModel):
     message: str
     context: ChatContext = Field(default_factory=ChatContext)
     voice_mode: bool = False
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
+    base_wpm: int = Field(160, ge=90, le=260)

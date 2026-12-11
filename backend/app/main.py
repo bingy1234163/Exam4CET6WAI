@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from .db import get_conn, init_db
 from .models import (
@@ -21,6 +22,7 @@ from .models import (
     ProfileUpdate,
     TaskStatusUpdate,
     TranslationGradeRequest,
+    TtsRequest,
     VocabCreateRequest,
     VocabReviewRequest,
     WritingGradeRequest,
@@ -30,6 +32,7 @@ from .services.chat_agent import get_chat_history, handle_chat_message
 from .services.grading import grade_mcq_submission, grade_translation, grade_writing
 from .services.pdca_roi import get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
+from .services.tts import synthesize_wav
 
 
 @asynccontextmanager
@@ -476,3 +479,18 @@ def clear_chat_history() -> Dict[str, str]:
         return {"status": "cleared"}
     finally:
         conn.close()
+
+
+@app.post("/api/audio/tts")
+def audio_tts(body: TtsRequest) -> Response:
+    wav_bytes = synthesize_wav(body.text, base_wpm=body.base_wpm)
+    if not wav_bytes:
+        raise HTTPException(
+            status_code=501,
+            detail="Server TTS binary is unavailable; use browser speechSynthesis fallback.",
+        )
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

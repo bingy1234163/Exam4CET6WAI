@@ -141,3 +141,14 @@ def test_context_aware_chat_widgets_and_audio(client: TestClient):
 
     history = client.get("/api/chat/history").json()["messages"]
     assert len(history) >= 4
+
+
+def test_audio_tts_endpoint(client: TestClient):
+    res = client.post(
+        "/api/audio/tts",
+        json={"text": "Welcome to CET-6 listening practice.", "base_wpm": 160},
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("audio/wav")
+    assert res.content[:4] == b"RIFF"
+    assert len(res.content) > 1000

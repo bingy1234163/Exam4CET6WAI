@@ -1,10 +1,17 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Headphones, MessageSquare, Play, Repeat, Square } from "lucide-react";
+import { Headphones, Loader2, MessageSquare, Play, Repeat, Square } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
 import type { ChatContextPayload } from "@/lib/types";
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 interface Props {
   examId: string;
@@ -167,12 +174,20 @@ export function ListeningStudio({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {audio.isPlaying && audio.activeSource?.startsWith("main-listening") ? (
+            {(audio.isPlaying || audio.isLoading) && audio.activeSource?.startsWith("main-listening") ? (
               <button
                 onClick={audio.stop}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
               >
-                <Square className="h-3.5 w-3.5" /> Stop Audio
+                {audio.isLoading ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading Audio…
+                  </>
+                ) : (
+                  <>
+                    <Square className="h-3.5 w-3.5" /> Stop Audio
+                  </>
+                )}
               </button>
             ) : (
               <button
@@ -194,7 +209,11 @@ export function ListeningStudio({
 
             <select
               value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
+              onChange={(e) => {
+                const nextRate = Number(e.target.value);
+                setSpeed(nextRate);
+                audio.setPlaybackRate(nextRate);
+              }}
               className="rounded-md border border-slate-300 px-2 py-1 text-xs"
               aria-label="Playback speed"
             >
@@ -221,6 +240,38 @@ export function ListeningStudio({
             </button>
           </div>
         </div>
+
+        {/* Live Audio Progress Bar & Error Banner */}
+        {audio.activeSource?.startsWith("main-listening") && (audio.isPlaying || audio.isLoading) && (
+          <div className="flex items-center gap-3 rounded-lg bg-indigo-50/70 border border-indigo-100 px-3 py-2 text-xs text-indigo-900">
+            <span className="font-semibold shrink-0">
+              {audio.isLoading
+                ? "Synthesizing audio…"
+                : audio.isLooping
+                ? "Looping sentence"
+                : "Playing"}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={audio.duration || 1}
+              step={0.1}
+              value={Math.min(audio.currentTime, audio.duration || 1)}
+              onChange={(e) => audio.seek(Number(e.target.value))}
+              disabled={!audio.duration}
+              className="flex-1 accent-indigo-600 cursor-pointer"
+              aria-label="Audio progress"
+            />
+            <span className="font-mono text-[11px] shrink-0">
+              {formatTime(audio.currentTime)} / {formatTime(audio.duration)}
+            </span>
+          </div>
+        )}
+        {audio.error && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {audio.error}
+          </div>
+        )}
 
         {/* Intensive Review Sentence-Synced Transcript */}
         {mode === "review" ? (
