@@ -1,8 +1,9 @@
-"""Zero-dependency local TTS synthesizer returning standard PCM WAV bytes.
+"""Zero-dependency local TTS synthesizer returning compact AAC (.m4a) or PCM WAV bytes.
 
-Uses macOS built-in `say` (Samantha for English, Tingting for Chinese) when available,
-or `espeak-ng`/`espeak` on Linux. Results are cached in memory so replay and looping
-are instantaneous.
+Uses macOS built-in `say` (Samantha for English, Tingting for Chinese) + `afconvert`
+to produce small `audio/mp4` (AAC 48kbps, ~7x smaller than raw WAV) so full 2-minute
+CET-6 listening tracks stay under 1 MB and stream reliably over proxies.
+Falls back to WAV (or `espeak-ng`/`espeak` on Linux). Results are cached in memory.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from functools import lru_cache
-from typing import Optional
+from typing import Optional, Tuple
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -27,41 +28,61 @@ def is_tts_available() -> bool:
 
 
 @lru_cache(maxsize=128)
-def synthesize_wav(text: str, base_wpm: int = 160) -> Optional[bytes]:
-    """Synthesize `text` into PCM WAV bytes, or return None if no local TTS binary exists."""
+def synthesize_audio(text: str, base_wpm: int = 160) -> Optional[Tuple[bytes, str]]:
+    """Synthesize `text` into `(audio_bytes, media_type)` or return None if unavailable."""
     cleaned = " ".join(text.split()).strip()
     if not cleaned:
         return None
-    # Guard against excessively huge inputs
     cleaned = cleaned[:6000]
+    wpm = str(max(90, min(260, base_wpm)))
 
     say_bin = shutil.which("say")
+    afconvert_bin = shutil.which("afconvert")
     if say_bin:
         voice = _pick_voice(cleaned)
-        tmp_path = None
+        tmp_in = None
+        tmp_out = None
         try:
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp_path = tmp.name
-            cmd = [
-                say_bin,
-                "-v",
-                voice,
-                "-r",
-                str(max(90, min(260, base_wpm))),
-                "-o",
-                tmp_path,
-                "--data-format=LEI16@22050",
-                cleaned,
-            ]
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-            with open(tmp_path, "rb") as f:
-                return f.read()
+            if afconvert_bin:
+                with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as f_in:
+                    tmp_in = f_in.name
+                with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as f_out:
+                    tmp_out = f_out.name
+                subprocess.run(
+                    [say_bin, "-v", voice, "-r", wpm, "-o", tmp_in, cleaned],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                subprocess.run(
+                    [afconvert_bin, "-f", "m4af", "-d", "aac", "-b", "48000", tmp_in, tmp_out],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                with open(tmp_out, "rb") as f:
+                    return (f.read(), "audio/mp4")
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f_wav:
+                tmp_in = f_wav.name
+            subprocess.run(
+                [say_bin, "-v", voice, "-r", wpm, "-o", tmp_in, "--data-format=LEI16@22050", cleaned],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            with open(tmp_in, "rb") as f:
+                return (f.read(), "audio/wav")
         finally:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+            for path in (tmp_in, tmp_out):
+                if path and os.path.exists(path):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
 
     espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
     if espeak_bin:
@@ -70,10 +91,15 @@ def synthesize_wav(text: str, base_wpm: int = 160) -> Optional[bytes]:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
                 tmp_path = tmp.name
             lang = "zh" if CJK_RE.search(cleaned) else "en-us"
-            cmd = [espeak_bin, "-v", lang, "-s", str(max(90, min(260, base_wpm))), "-w", tmp_path, cleaned]
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            subprocess.run(
+                [espeak_bin, "-v", lang, "-s", wpm, "-w", tmp_path, cleaned],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
             with open(tmp_path, "rb") as f:
-                return f.read()
+                return (f.read(), "audio/wav")
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:

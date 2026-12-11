@@ -149,6 +149,5 @@ def test_audio_tts_endpoint(client: TestClient):
         json={"text": "Welcome to CET-6 listening practice.", "base_wpm": 160},
     )
     assert res.status_code == 200
-    assert res.headers["content-type"].startswith("audio/wav")
-    assert res.content[:4] == b"RIFF"
+    assert res.headers["content-type"].startswith(("audio/mp4", "audio/wav"))
     assert len(res.content) > 1000

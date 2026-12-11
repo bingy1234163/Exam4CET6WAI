@@ -32,7 +32,7 @@ from .services.chat_agent import get_chat_history, handle_chat_message
 from .services.grading import grade_mcq_submission, grade_translation, grade_writing
 from .services.pdca_roi import get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
-from .services.tts import synthesize_wav
+from .services.tts import synthesize_audio
 
 
 @asynccontextmanager
@@ -483,14 +483,15 @@ def clear_chat_history() -> Dict[str, str]:
 
 @app.post("/api/audio/tts")
 def audio_tts(body: TtsRequest) -> Response:
-    wav_bytes = synthesize_wav(body.text, base_wpm=body.base_wpm)
-    if not wav_bytes:
+    result = synthesize_audio(body.text, base_wpm=body.base_wpm)
+    if not result:
         raise HTTPException(
             status_code=501,
             detail="Server TTS binary is unavailable; use browser speechSynthesis fallback.",
         )
+    audio_bytes, media_type = result
     return Response(
-        content=wav_bytes,
-        media_type="audio/wav",
+        content=audio_bytes,
+        media_type=media_type,
         headers={"Cache-Control": "public, max-age=3600"},
     )
