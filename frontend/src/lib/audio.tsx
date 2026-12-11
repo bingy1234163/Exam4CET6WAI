@@ -171,6 +171,13 @@ export function AudioCoordinatorProvider({ children }: { children: React.ReactNo
       setError(null);
       setIsLoading(true);
 
+      // Instantiate the Audio element synchronously inside the user gesture
+      // so Safari/Chrome iframe autoplay policies preserve audio activation.
+      if (!audioRef.current) {
+        audioRef.current = new Audio();
+      }
+      const el = audioRef.current;
+
       const startHtmlAudio = async () => {
         try {
           let objectUrl = urlCacheRef.current.get(trimmed);
@@ -194,10 +201,6 @@ export function AudioCoordinatorProvider({ children }: { children: React.ReactNo
 
           if (tokenRef.current !== token) return;
 
-          if (!audioRef.current) {
-            audioRef.current = new Audio();
-          }
-          const el = audioRef.current;
           el.src = objectUrl;
           el.loop = loop;
           el.playbackRate = rate;
