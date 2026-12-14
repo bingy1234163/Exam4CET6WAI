@@ -184,7 +184,8 @@ export function AudioCoordinatorProvider({ children }: { children: React.ReactNo
           if (!objectUrl) {
             const controller = new AbortController();
             abortRef.current = controller;
-            const res = await fetch("/api/audio/tts", {
+            const apiBase = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
+            const res = await fetch(`${apiBase}/api/audio/tts`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ text: trimmed, base_wpm: 160 }),

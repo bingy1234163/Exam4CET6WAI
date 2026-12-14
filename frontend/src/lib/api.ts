@@ -10,13 +10,29 @@ import type {
   VocabCard,
 } from "./types";
 
-const API_BASE = "";
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
+const SESSION_STORAGE_KEY = "exam4cet6wai_session_id";
+
+export function getClientSessionId(): string {
+  if (typeof window === "undefined") return "default-user";
+  let sid = window.localStorage.getItem(SESSION_STORAGE_KEY);
+  if (!sid || !/^[A-Za-z0-9_-]{4,64}$/.test(sid)) {
+    const rand =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+        : Math.random().toString(36).slice(2, 14);
+    sid = `u-${rand}`;
+    window.localStorage.setItem(SESSION_STORAGE_KEY, sid);
+  }
+  return sid;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      "X-Session-Id": getClientSessionId(),
       ...(init?.headers || {}),
     },
     cache: "no-store",

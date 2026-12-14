@@ -97,6 +97,22 @@ PYTHONPATH=. .venv/bin/uvicorn backend.app.main:app --reload --port 8000
 cd frontend && npm install && npm run dev
 ```
 
+### Deployment (Docker Compose or Vercel + Render/Railway)
+
+Each browser tester automatically receives an isolated workspace via a persistent `X-Session-Id` header, and Linux containers use `edge-tts` neural voices (`audio/mpeg`) with `espeak-ng` as offline fallback.
+
+**Option 1 — Single Cloud VM (Docker Compose, recommended for China/HK/SG servers):**
+```bash
+cp .env.example .env
+# Edit .env and set KIMI_API_KEY (or DEEPSEEK_API_KEY later)
+docker compose up -d --build
+# Open http://<your-server-ip>:3000 (put Caddy or Nginx in front for HTTPS)
+```
+
+**Option 2 — Vercel (frontend) + Render / Railway (backend):**
+1. Deploy `backend/Dockerfile` on Render or Railway with env `KIMI_API_KEY` (and persistent disk mounted at `/app/data`).
+2. Deploy `frontend/` on Vercel with env `BACKEND_URL=https://<your-backend-url>` (or `NEXT_PUBLIC_API_BASE=https://<your-backend-url>`).
+
 ---
 
 ## Copyright & Data Boundary

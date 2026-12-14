@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
 from cet6_studio.llm_client import resolve_llm_config
 
-from .db import get_conn, init_db
+from .db import ensure_user_seeded, get_conn, init_db
 from .models import (
     ChatMessageRequest,
     DiagnosticSubmission,
@@ -70,13 +71,29 @@ def health() -> Dict[str, Any]:
     }
 
 
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def get_user_id(x_session_id: Optional[str] = Header(default=None, alias="X-Session-Id")) -> str:
+    """Resolve an isolated per-tester user_id from X-Session-Id (defaults to default-user)."""
+    if x_session_id and SESSION_ID_RE.match(x_session_id.strip()):
+        return x_session_id.strip()
+    return "default-user"
+
+
+def _user_conn(user_id: str):
+    conn = get_conn()
+    ensure_user_seeded(conn, user_id)
+    return conn
+
+
 # ---- Profile & Diagnostic ----
 
 @app.get("/api/profile")
-def get_profile() -> Dict[str, Any]:
-    conn = get_conn()
+def get_profile(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        user = conn.execute("SELECT * FROM users WHERE id = 'default-user'").fetchone()
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         return {
             "id": user["id"],
             "name": user["name"],
@@ -93,10 +110,10 @@ def get_profile() -> Dict[str, Any]:
 
 
 @app.put("/api/profile")
-def update_profile(body: ProfileUpdate) -> Dict[str, Any]:
-    conn = get_conn()
+def update_profile(body: ProfileUpdate, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        user = conn.execute("SELECT * FROM users WHERE id = 'default-user'").fetchone()
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         name = body.name if body.name is not None else user["name"]
         target_score = body.target_score if body.target_score is not None else user["target_score"]
         exam_date = body.exam_date if body.exam_date is not None else user["exam_date"]
@@ -112,20 +129,20 @@ def update_profile(body: ProfileUpdate) -> Dict[str, Any]:
             UPDATE users
             SET name = ?, target_score = ?, exam_date = ?, persona_version = ?,
                 avg_daily_minutes = ?, weekday_minutes_json = ?
-            WHERE id = 'default-user'
+            WHERE id = ?
             """,
-            (name, target_score, exam_date, persona, avg_min, wk_map),
+            (name, target_score, exam_date, persona, avg_min, wk_map, user_id),
         )
         conn.commit()
-        generate_and_save_plan(conn)
-        return get_profile()
+        generate_and_save_plan(conn, user_id=user_id)
+        return get_profile(user_id=user_id)
     finally:
         conn.close()
 
 
 @app.post("/api/diagnostic/submit")
-def submit_diagnostic(body: DiagnosticSubmission) -> Dict[str, Any]:
-    conn = get_conn()
+def submit_diagnostic(body: DiagnosticSubmission, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return grade_mcq_submission(
             conn=conn,
@@ -135,6 +152,7 @@ def submit_diagnostic(body: DiagnosticSubmission) -> Dict[str, Any]:
             answers=body.answers,
             duration_sec=body.duration_sec,
             mode="diagnostic",
+            user_id=user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -145,10 +163,10 @@ def submit_diagnostic(body: DiagnosticSubmission) -> Dict[str, Any]:
 # ---- PDCA & ROI Engine ----
 
 @app.get("/api/pdca/roi")
-def pdca_roi() -> Dict[str, Any]:
-    conn = get_conn()
+def pdca_roi(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return get_roi_recommendation(conn)
+        return get_roi_recommendation(conn, user_id=user_id)
     finally:
         conn.close()
 
@@ -156,20 +174,21 @@ def pdca_roi() -> Dict[str, Any]:
 # ---- Daily Plan & Target-Date Roadmap ----
 
 @app.get("/api/plan")
-def read_plan() -> Dict[str, Any]:
-    conn = get_conn()
+def read_plan(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return get_current_plan(conn)
+        return get_current_plan(conn, user_id=user_id)
     finally:
         conn.close()
 
 
 @app.post("/api/plan/generate")
-def regenerate_plan(body: PlanGenerateRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def regenerate_plan(body: PlanGenerateRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return generate_and_save_plan(
             conn,
+            user_id=user_id,
             target_score=body.target_score,
             exam_date=body.exam_date,
             avg_daily_minutes=body.avg_daily_minutes,
@@ -180,10 +199,10 @@ def regenerate_plan(body: PlanGenerateRequest) -> Dict[str, Any]:
 
 
 @app.patch("/api/plan/tasks/{task_id}")
-def patch_plan_task(task_id: str, body: TaskStatusUpdate) -> Dict[str, Any]:
-    conn = get_conn()
+def patch_plan_task(task_id: str, body: TaskStatusUpdate, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return toggle_plan_task(conn, task_id=task_id, completed=body.completed)
+        return toggle_plan_task(conn, task_id=task_id, completed=body.completed, user_id=user_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     finally:
@@ -193,19 +212,23 @@ def patch_plan_task(task_id: str, body: TaskStatusUpdate) -> Dict[str, Any]:
 # ---- Score History, Comparison, Analysis & Drill-Down ----
 
 @app.get("/api/analytics/scores")
-def analytics_scores() -> Dict[str, Any]:
-    conn = get_conn()
+def analytics_scores(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return get_score_analytics(conn)
+        return get_score_analytics(conn, user_id=user_id)
     finally:
         conn.close()
 
 
 @app.get("/api/analytics/drilldown")
-def analytics_drilldown(section: Optional[str] = None, error_type: Optional[str] = None) -> Dict[str, Any]:
-    conn = get_conn()
+def analytics_drilldown(
+    section: Optional[str] = None,
+    error_type: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return get_drilldown(conn, section=section, error_type=error_type)
+        return get_drilldown(conn, user_id=user_id, section=section, error_type=error_type)
     finally:
         conn.close()
 
@@ -241,8 +264,8 @@ def get_exam(exam_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/practice/submit-mcq")
-def submit_mcq(body: McqSubmission) -> Dict[str, Any]:
-    conn = get_conn()
+def submit_mcq(body: McqSubmission, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return grade_mcq_submission(
             conn=conn,
@@ -251,6 +274,7 @@ def submit_mcq(body: McqSubmission) -> Dict[str, Any]:
             subsection=body.subsection,
             answers=body.answers,
             duration_sec=body.duration_sec,
+            user_id=user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -259,8 +283,8 @@ def submit_mcq(body: McqSubmission) -> Dict[str, Any]:
 
 
 @app.post("/api/practice/grade-writing")
-def api_grade_writing(body: WritingGradeRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def api_grade_writing(body: WritingGradeRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return grade_writing(
             conn=conn,
@@ -268,14 +292,15 @@ def api_grade_writing(body: WritingGradeRequest) -> Dict[str, Any]:
             prompt=body.prompt,
             essay_text=body.essay_text,
             target_band=body.target_band,
+            user_id=user_id,
         )
     finally:
         conn.close()
 
 
 @app.post("/api/practice/grade-translation")
-def api_grade_translation(body: TranslationGradeRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def api_grade_translation(body: TranslationGradeRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return grade_translation(
             conn=conn,
@@ -284,6 +309,7 @@ def api_grade_translation(body: TranslationGradeRequest) -> Dict[str, Any]:
             translation_text=body.translation_text,
             reference_english=body.reference_english,
             target_band=body.target_band,
+            user_id=user_id,
         )
     finally:
         conn.close()
@@ -292,11 +318,11 @@ def api_grade_translation(body: TranslationGradeRequest) -> Dict[str, Any]:
 # ---- Mistakes & Context-Linked SRS Vocab ----
 
 @app.get("/api/mistakes")
-def list_mistakes(mastered: Optional[bool] = None) -> Dict[str, Any]:
-    conn = get_conn()
+def list_mistakes(mastered: Optional[bool] = None, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        q = "SELECT * FROM mistakes WHERE user_id = 'default-user'"
-        params = []
+        q = "SELECT * FROM mistakes WHERE user_id = ?"
+        params: list[Any] = [user_id]
         if mastered is not None:
             q += " AND mastered = ?"
             params.append(1 if mastered else 0)
@@ -326,18 +352,22 @@ def list_mistakes(mastered: Optional[bool] = None) -> Dict[str, Any]:
 
 
 @app.post("/api/mistakes/{mistake_id}/redrill")
-def redrill_mistake(mistake_id: str, body: MistakeRedrillRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def redrill_mistake(
+    mistake_id: str,
+    body: MistakeRedrillRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        row = conn.execute("SELECT * FROM mistakes WHERE id = ?", (mistake_id,)).fetchone()
+        row = conn.execute("SELECT * FROM mistakes WHERE id = ? AND user_id = ?", (mistake_id, user_id)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Mistake not found")
         is_correct = body.selected_answer.strip().upper() == str(row["correct_answer"]).upper()
         consec = (int(row["consecutive_correct"]) + 1) if is_correct else 0
         mastered = 1 if consec >= 2 else 0
         conn.execute(
-            "UPDATE mistakes SET consecutive_correct = ?, mastered = ? WHERE id = ?",
-            (consec, mastered, mistake_id),
+            "UPDATE mistakes SET consecutive_correct = ?, mastered = ? WHERE id = ? AND user_id = ?",
+            (consec, mastered, mistake_id, user_id),
         )
         conn.commit()
         return {
@@ -353,11 +383,12 @@ def redrill_mistake(mistake_id: str, body: MistakeRedrillRequest) -> Dict[str, A
 
 
 @app.get("/api/vocab")
-def list_vocab() -> Dict[str, Any]:
-    conn = get_conn()
+def list_vocab(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         rows = conn.execute(
-            "SELECT * FROM vocab_cards WHERE user_id = 'default-user' ORDER BY next_review_at ASC"
+            "SELECT * FROM vocab_cards WHERE user_id = ? ORDER BY next_review_at ASC",
+            (user_id,),
         ).fetchall()
         cards = [
             {
@@ -381,8 +412,8 @@ def list_vocab() -> Dict[str, Any]:
 
 
 @app.post("/api/vocab")
-def create_vocab(body: VocabCreateRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def create_vocab(body: VocabCreateRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         card_id = f"vc-{uuid.uuid4().hex[:8]}"
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -392,10 +423,11 @@ def create_vocab(body: VocabCreateRequest) -> Dict[str, Any]:
                 id, user_id, word, meaning, source_sentence, section,
                 question_number, audio_ref_json, interval_days, ease_factor,
                 next_review_at, reviews_count, created_at
-            ) VALUES (?, 'default-user', ?, ?, ?, ?, ?, ?, 1.0, 2.5, ?, 0, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1.0, 2.5, ?, 0, ?)
             """,
             (
                 card_id,
+                user_id,
                 body.word.strip(),
                 body.meaning.strip() or "Saved from CET-6 context",
                 body.source_sentence.strip(),
@@ -413,10 +445,14 @@ def create_vocab(body: VocabCreateRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/vocab/{card_id}/review")
-def review_vocab(card_id: str, body: VocabReviewRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def review_vocab(
+    card_id: str,
+    body: VocabReviewRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        row = conn.execute("SELECT * FROM vocab_cards WHERE id = ?", (card_id,)).fetchone()
+        row = conn.execute("SELECT * FROM vocab_cards WHERE id = ? AND user_id = ?", (card_id, user_id)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Vocab card not found")
         interval = float(row["interval_days"])
@@ -438,9 +474,9 @@ def review_vocab(card_id: str, body: VocabReviewRequest) -> Dict[str, Any]:
             """
             UPDATE vocab_cards
             SET interval_days = ?, ease_factor = ?, next_review_at = ?, reviews_count = reviews_count + 1
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (round(interval, 2), round(ease, 2), next_review, card_id),
+            (round(interval, 2), round(ease, 2), next_review, card_id, user_id),
         )
         conn.commit()
         return {
@@ -456,33 +492,34 @@ def review_vocab(card_id: str, body: VocabReviewRequest) -> Dict[str, Any]:
 # ---- Context-Aware Chat & Audio ----
 
 @app.get("/api/chat/history")
-def chat_history() -> Dict[str, Any]:
-    conn = get_conn()
+def chat_history(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
-        return {"messages": get_chat_history(conn)}
+        return {"messages": get_chat_history(conn, user_id=user_id)}
     finally:
         conn.close()
 
 
 @app.post("/api/chat/message")
-def chat_message(body: ChatMessageRequest) -> Dict[str, Any]:
-    conn = get_conn()
+def chat_message(body: ChatMessageRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
     try:
         return handle_chat_message(
             conn=conn,
             message=body.message,
             context=body.context,
             voice_mode=body.voice_mode,
+            user_id=user_id,
         )
     finally:
         conn.close()
 
 
 @app.delete("/api/chat/history")
-def clear_chat_history() -> Dict[str, str]:
-    conn = get_conn()
+def clear_chat_history(user_id: str = Depends(get_user_id)) -> Dict[str, str]:
+    conn = _user_conn(user_id)
     try:
-        conn.execute("DELETE FROM chat_messages WHERE user_id = 'default-user'")
+        conn.execute("DELETE FROM chat_messages WHERE user_id = ?", (user_id,))
         conn.commit()
         return {"status": "cleared"}
     finally:

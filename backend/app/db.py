@@ -140,41 +140,7 @@ def _utc_now(days_offset: int = 0) -> str:
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:
-    # Seed default user
-    user = conn.execute("SELECT id FROM users WHERE id = 'default-user'").fetchone()
-    if not user:
-        exam_date = (datetime.now(timezone.utc) + timedelta(days=35)).date().isoformat()
-        weekday_defaults = {
-            "Mon": 40,
-            "Tue": 40,
-            "Wed": 45,
-            "Thu": 40,
-            "Fri": 45,
-            "Sat": 75,
-            "Sun": 75,
-        }
-        conn.execute(
-            """
-            INSERT INTO users (
-                id, name, target_score, exam_date, persona_version,
-                avg_daily_minutes, weekday_minutes_json, estimated_score, pdca_stage, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "default-user",
-                "Alex Chen",
-                425,
-                exam_date,
-                "V1_CRAMMER",
-                45,
-                json.dumps(weekday_defaults),
-                398,
-                "PLAN",
-                _utc_now(-14),
-            ),
-        )
-
-    # Seed sample generated CET-6 mock exam
+    # Seed sample generated CET-6 mock exam (shared across all testers)
     exam_count = conn.execute("SELECT COUNT(*) AS c FROM exams").fetchone()["c"]
     exam_id = "cet6-mock-demo-001"
     if exam_count == 0 and SAMPLE_EXAM_PATH.exists():
@@ -195,13 +161,57 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             ),
         )
 
+    ensure_user_seeded(conn, "default-user")
+
+
+def ensure_user_seeded(conn: sqlite3.Connection, user_id: str) -> None:
+    """Create an isolated, pre-seeded workspace for a new tester session if not present."""
+    user = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+    if user:
+        return
+
+    exam_row = conn.execute("SELECT id FROM exams LIMIT 1").fetchone()
+    exam_id = exam_row["id"] if exam_row else "cet6-mock-demo-001"
+    id_suffix = "seed" if user_id == "default-user" else user_id
+
+    exam_date = (datetime.now(timezone.utc) + timedelta(days=35)).date().isoformat()
+    weekday_defaults = {
+        "Mon": 40,
+        "Tue": 40,
+        "Wed": 45,
+        "Thu": 40,
+        "Fri": 45,
+        "Sat": 75,
+        "Sun": 75,
+    }
+    conn.execute(
+        """
+        INSERT INTO users (
+            id, name, target_score, exam_date, persona_version,
+            avg_daily_minutes, weekday_minutes_json, estimated_score, pdca_stage, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            "Alex Chen" if user_id == "default-user" else "CET-6 Student",
+            425,
+            exam_date,
+            "V1_CRAMMER",
+            45,
+            json.dumps(weekday_defaults),
+            398,
+            "PLAN",
+            _utc_now(-14),
+        ),
+    )
+
     # Seed historical attempts for Score History, Comparison, Analysis & Drill-Down
-    att_count = conn.execute("SELECT COUNT(*) AS c FROM attempts").fetchone()["c"]
+    att_count = conn.execute("SELECT COUNT(*) AS c FROM attempts WHERE user_id = ?", (user_id,)).fetchone()["c"]
     if att_count == 0:
         seed_attempts = [
             (
-                "att-seed-1",
-                "default-user",
+                f"att-{id_suffix}-1",
+                user_id,
                 exam_id,
                 "diagnostic",
                 "all",
@@ -232,8 +242,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-12),
             ),
             (
-                "att-seed-2",
-                "default-user",
+                f"att-{id_suffix}-2",
+                user_id,
                 exam_id,
                 "section_drill",
                 "all",
@@ -264,8 +274,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-6),
             ),
             (
-                "att-seed-3",
-                "default-user",
+                f"att-{id_suffix}-3",
+                user_id,
                 exam_id,
                 "section_drill",
                 "all",
@@ -318,12 +328,12 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             )
 
     # Seed mistakes for drill-down & Mistake Book
-    mistake_count = conn.execute("SELECT COUNT(*) AS c FROM mistakes").fetchone()["c"]
+    mistake_count = conn.execute("SELECT COUNT(*) AS c FROM mistakes WHERE user_id = ?", (user_id,)).fetchone()["c"]
     if mistake_count == 0:
         seed_mistakes = [
             (
-                "mk-seed-1",
-                "default-user",
+                f"mk-{id_suffix}-1",
+                user_id,
                 exam_id,
                 "listening",
                 "listening.lectures",
@@ -339,8 +349,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-2),
             ),
             (
-                "mk-seed-2",
-                "default-user",
+                f"mk-{id_suffix}-2",
+                user_id,
                 exam_id,
                 "reading",
                 "reading_c_careful",
@@ -356,8 +366,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-2),
             ),
             (
-                "mk-seed-3",
-                "default-user",
+                f"mk-{id_suffix}-3",
+                user_id,
                 exam_id,
                 "reading",
                 "reading_a_banked_cloze",
@@ -402,12 +412,12 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             )
 
     # Seed context-linked SRS vocabulary cards
-    vocab_count = conn.execute("SELECT COUNT(*) AS c FROM vocab_cards").fetchone()["c"]
+    vocab_count = conn.execute("SELECT COUNT(*) AS c FROM vocab_cards WHERE user_id = ?", (user_id,)).fetchone()["c"]
     if vocab_count == 0:
         seed_vocab = [
             (
-                "vc-seed-1",
-                "default-user",
+                f"vc-{id_suffix}-1",
+                user_id,
                 "allayed",
                 "v. 减轻，平息（担忧/恐惧）",
                 "Transparent emissions reports allayed public concerns about the new transit pricing model.",
@@ -421,8 +431,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-3),
             ),
             (
-                "vc-seed-2",
-                "default-user",
+                f"vc-{id_suffix}-2",
+                user_id,
                 "behavioral lever",
                 "n. 行为杠杆，引导行为的调节手段",
                 "Metropolitan authorities now view fare structures as a behavioral lever to influence congestion.",
@@ -436,8 +446,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                 _utc_now(-2),
             ),
             (
-                "vc-seed-3",
-                "default-user",
+                f"vc-{id_suffix}-3",
+                user_id,
                 "tangible bottleneck",
                 "n. 切实的瓶颈，具体制约环节",
                 "Pairing rider wait-time logs with battery efficiency addresses a tangible bottleneck.",
@@ -476,3 +486,4 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
                     vc[12],
                 ),
             )
+    conn.commit()

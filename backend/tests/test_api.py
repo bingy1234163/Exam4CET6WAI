@@ -149,5 +149,29 @@ def test_audio_tts_endpoint(client: TestClient):
         json={"text": "Welcome to CET-6 listening practice.", "base_wpm": 160},
     )
     assert res.status_code == 200
-    assert res.headers["content-type"].startswith(("audio/mp4", "audio/wav"))
+    assert res.headers["content-type"].startswith(("audio/mp4", "audio/mpeg", "audio/wav"))
     assert len(res.content) > 1000
+
+
+def test_per_tester_session_isolation(client: TestClient):
+    h_alice = {"X-Session-Id": "tester-alice-01"}
+    h_bob = {"X-Session-Id": "tester-bob-02"}
+
+    # Alice updates her target score to 550 and saves a unique word
+    p_alice = client.put("/api/profile", json={"name": "Alice", "target_score": 550}, headers=h_alice).json()
+    assert p_alice["id"] == "tester-alice-01"
+    assert p_alice["target_score"] == 550
+    client.post(
+        "/api/vocab",
+        json={"word": "ubiquitous", "source_sentence": "Sensors are ubiquitous.", "section": "reading"},
+        headers=h_alice,
+    )
+
+    # Bob has his own independent default profile (425) and does NOT see Alice's word
+    p_bob = client.get("/api/profile", headers=h_bob).json()
+    assert p_bob["id"] == "tester-bob-02"
+    assert p_bob["target_score"] == 425
+    bob_words = [c["word"] for c in client.get("/api/vocab", headers=h_bob).json()["cards"]]
+    assert "ubiquitous" not in bob_words
+    alice_words = [c["word"] for c in client.get("/api/vocab", headers=h_alice).json()["cards"]]
+    assert "ubiquitous" in alice_words
