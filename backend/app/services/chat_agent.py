@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from cet6_studio.llm_client import chat_completion, is_llm_configured
+
 from ..models import ChatContext
 from .analytics import get_drilldown, get_score_analytics
 from .pdca_roi import get_roi_recommendation
@@ -229,6 +231,42 @@ def handle_chat_message(
         )
 
     reply_text = " ".join(reply_parts)
+    if is_llm_configured():
+        try:
+            ctx_summary = (
+                f"Active tab: {context.active_tab}; Section: {context.section or 'none'}; "
+                f"Question: {context.question_number or 'none'}; "
+                f"Selected text: {(context.selected_text or '')[:220]}; "
+                f"Listening title: {context.audio_title or 'none'}; "
+                f"Attached widgets: {[w['type'] for w in widgets]}."
+            )
+            llm_reply = chat_completion(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Exam4CET6WAI's CET-6 AI Coach. Give concise, high-ROI, exam-focused "
+                            "coaching (2-4 sentences) grounded in the student's active Main Panel context. "
+                            "Do not repeat raw JSON; complement any attached inline UI widgets."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Student message: {message}\n"
+                            f"Context: {ctx_summary}\n"
+                            f"Baseline factual summary: {reply_text}"
+                        ),
+                    },
+                ],
+                temperature=0.4,
+                max_tokens=350,
+            )
+            if llm_reply and llm_reply.strip():
+                reply_text = llm_reply.strip()
+        except Exception:
+            pass
+
     if voice_mode and not audio_clip:
         audio_clip = {"text": re.sub(r"\*+", "", reply_text), "title": "AI Coach Voice Reply", "speed": 1.0}
 

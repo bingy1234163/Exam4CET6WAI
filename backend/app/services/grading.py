@@ -376,26 +376,63 @@ def grade_translation(
     user_words = {w.lower() for w in words if len(w) >= 4}
     overlap = (len(ref_words & user_words) / len(ref_words)) if ref_words else 0.45
 
-    base = 48.0 + min(34.0, overlap * 68.0) + min(18.0, word_count * 0.16)
-    score = round(min(101.0, max(35.0, base)), 1)
-    band_label, band_note = _cet6_band(score)
+    llm_result = None
+    if is_llm_configured() and word_count >= 10:
+        try:
+            raw = chat_completion(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a strict CET-6 Translation grader (106.5-point scale). Return JSON ONLY: "
+                            '{"score_106_5": float, "summary": str, '
+                            '"diffs": [{"original": str, "improved": str, "reason": str}], '
+                            '"upgrade_550_sample": str}.'
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Target band: {target_band}\nChinese source: {source_chinese}\n"
+                            f"Reference English: {reference_english}\nStudent translation:\n{translation_text}"
+                        ),
+                    },
+                ],
+                temperature=0.2,
+                max_tokens=900,
+                json_mode=True,
+            )
+            llm_result = json.loads(raw)
+        except Exception:
+            llm_result = None
 
-    diffs = [
-        {
-            "original": sentences[0] if sentences else translation_text[:100],
-            "improved": (reference_english.split(".")[0] + ".") if reference_english else "In recent years, Chinese universities have steadily advanced low-carbon campus initiatives.",
-            "reason": "Use concise participial/non-finite structures and idiomatic CET-6 culture/policy collocations.",
-        }
-    ]
-    if word_count < 60:
-        diffs.append(
+    if llm_result and "score_106_5" in llm_result:
+        score = round(min(106.5, max(20.0, float(llm_result["score_106_5"]))), 1)
+        summary = str(llm_result.get("summary", ""))
+        diffs = llm_result.get("diffs", [])
+        upgrade_sample = str(llm_result.get("upgrade_550_sample", ""))
+    else:
+        base = 48.0 + min(34.0, overlap * 68.0) + min(18.0, word_count * 0.16)
+        score = round(min(101.0, max(35.0, base)), 1)
+        diffs = [
             {
-                "original": f"[Translation length: {word_count} words]",
-                "improved": "Ensure every clause in the Chinese source paragraph is translated without omission.",
-                "reason": "Missing clauses cause major accuracy deductions on the 106.5 CET-6 scale.",
+                "original": sentences[0] if sentences else translation_text[:100],
+                "improved": (reference_english.split(".")[0] + ".") if reference_english else "In recent years, Chinese universities have steadily advanced low-carbon campus initiatives.",
+                "reason": "Use concise participial/non-finite structures and idiomatic CET-6 culture/policy collocations.",
             }
-        )
+        ]
+        if word_count < 60:
+            diffs.append(
+                {
+                    "original": f"[Translation length: {word_count} words]",
+                    "improved": "Ensure every clause in the Chinese source paragraph is translated without omission.",
+                    "reason": "Missing clauses cause major accuracy deductions on the 106.5 CET-6 scale.",
+                }
+            )
+        summary = f"Translated {word_count} English words across {len(sentences)} sentence(s). Key-term coverage: {round(overlap * 100)}%."
+        upgrade_sample = reference_english[:320] if reference_english else diffs[0]["improved"]
 
+    band_label, band_note = _cet6_band(score)
     _record_subjective_attempt(conn, user_id, exam_id, "translation", score)
     return {
         "section": "translation",
@@ -403,9 +440,9 @@ def grade_translation(
         "band": band_label,
         "band_note": band_note,
         "word_count": word_count,
-        "summary": f"Translated {word_count} English words across {len(sentences)} sentence(s). Key-term coverage: {round(overlap * 100)}%.",
+        "summary": summary,
         "diffs": diffs,
-        "upgrade_550_sample": reference_english[:320] if reference_english else diffs[0]["improved"],
+        "upgrade_550_sample": upgrade_sample,
     }
 
 

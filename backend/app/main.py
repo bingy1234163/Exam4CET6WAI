@@ -12,6 +12,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
+from cet6_studio.llm_client import resolve_llm_config
+
 from .db import get_conn, init_db
 from .models import (
     ChatMessageRequest,
@@ -58,8 +60,14 @@ app.add_middleware(
 
 
 @app.get("/api/health")
-def health() -> Dict[str, str]:
-    return {"status": "ok", "service": "exam4cet6wai-api"}
+def health() -> Dict[str, Any]:
+    resolved = resolve_llm_config()
+    return {
+        "status": "ok",
+        "service": "exam4cet6wai-api",
+        "llm_provider": resolved[0] if resolved else "offline",
+        "llm_model": resolved[3] if resolved else None,
+    }
 
 
 # ---- Profile & Diagnostic ----
