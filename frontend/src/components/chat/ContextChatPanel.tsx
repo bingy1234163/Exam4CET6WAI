@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   BookMarked,
   Headphones,
+  Loader2,
   Mic,
   MicOff,
   Play,
@@ -115,10 +116,10 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
             <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
               <Headphones className="h-3.5 w-3.5" /> {p.title}
             </span>
-            {audio.isPlaying && audio.activeSource?.startsWith(`chat-clip-${wKey}`) && (
+            {(audio.isPlaying || audio.isLoading) && audio.activeSource?.startsWith(`chat-clip-${wKey}`) && (
               <button
                 onClick={audio.stop}
-                className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+                className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
               >
                 <Square className="h-2.5 w-2.5" /> Stop
               </button>
@@ -288,6 +289,7 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
             </button>
             <button
               onClick={async () => {
+                audio.stop();
                 await api.clearChat();
                 setMessages([]);
               }}
@@ -310,6 +312,37 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
             </span>
           )}
         </div>
+
+        {/* Always-accessible Now Playing / Stop bar whenever audio is active */}
+        {(audio.isPlaying || audio.isLoading) && (
+          <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] text-rose-900">
+            {audio.isLoading ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-rose-600" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+            )}
+            <span className="font-semibold shrink-0">
+              {audio.isLoading ? "Loading…" : audio.isLooping ? "Looping" : "Playing"}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={audio.duration || 1}
+              step={0.1}
+              value={Math.min(audio.currentTime, audio.duration || 1)}
+              onChange={(e) => audio.seek(Number(e.target.value))}
+              disabled={!audio.duration}
+              className="min-w-0 flex-1 accent-rose-600 cursor-pointer"
+              aria-label="Chat audio progress"
+            />
+            <button
+              onClick={audio.stop}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-rose-700"
+            >
+              <Square className="h-2.5 w-2.5" /> Stop
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Messages */}
@@ -332,18 +365,30 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
               }`}
             >
               <div>{m.content}</div>
-              {m.role === "assistant" && m.audio_clip?.text && (
-                <button
-                  onClick={() =>
-                    audio.speak(`chat-msg-${m.id}`, m.audio_clip!.text, {
-                      rate: m.audio_clip!.speed || 1.0,
-                    })
-                  }
-                  className="mt-2 inline-flex items-center gap-1 rounded bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
-                >
-                  <Volume2 className="h-3 w-3" /> Play Audio Reply
-                </button>
-              )}
+              {m.role === "assistant" && m.audio_clip?.text && (() => {
+                const isThisPlaying =
+                  (audio.isPlaying || audio.isLoading) &&
+                  (audio.activeSource === `chat-reply-${m.id}` || audio.activeSource === `chat-msg-${m.id}`);
+                return isThisPlaying ? (
+                  <button
+                    onClick={audio.stop}
+                    className="mt-2 inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                  >
+                    <Square className="h-2.5 w-2.5" /> Stop Audio
+                  </button>
+                ) : (
+                  <button
+                    onClick={() =>
+                      audio.speak(`chat-msg-${m.id}`, m.audio_clip!.text, {
+                        rate: m.audio_clip!.speed || 1.0,
+                      })
+                    }
+                    className="mt-2 inline-flex items-center gap-1 rounded bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    <Volume2 className="h-3 w-3" /> Play Audio Reply
+                  </button>
+                );
+              })()}
               {(m.widgets || []).map((w, i) => renderWidget(w, m.id, i))}
             </div>
           </div>
