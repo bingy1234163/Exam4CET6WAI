@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_KIMI_BASE_URL = "https://api.moonshot.cn/v1"
-DEFAULT_KIMI_MODEL = "kimi-k2-turbo-preview"
+DEFAULT_KIMI_MODEL = "kimi-k2.6"
 
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
@@ -52,6 +52,7 @@ def chat_completion(
     messages: List[Dict[str, str]],
     model: Optional[str] = None,
     temperature: float = 0.7,
+    max_tokens: Optional[int] = None,
     response_format_json: bool = False,
     timeout: int = 180,
 ) -> str:
@@ -62,13 +63,22 @@ def chat_completion(
             "No LLM API key is set. Set KIMI_API_KEY (or MOONSHOT_API_KEY) for Kimi, "
             "or DEEPSEEK_API_KEY for DeepSeek, or use --mode offline."
         )
-    _provider, api_key, base_url, chosen_model = resolved
+    provider, api_key, base_url, chosen_model = resolved
+
+    effective_temp = temperature
+    effective_max_tokens = max_tokens
+    if provider == "kimi" and chosen_model.startswith(("kimi-k2.", "kimi-k3")):
+        effective_temp = 1.0
+        if effective_max_tokens is not None and effective_max_tokens < 2048:
+            effective_max_tokens = 2048
 
     payload: Dict[str, Any] = {
         "model": chosen_model,
         "messages": messages,
-        "temperature": temperature,
+        "temperature": effective_temp,
     }
+    if effective_max_tokens is not None:
+        payload["max_tokens"] = effective_max_tokens
     if response_format_json:
         payload["response_format"] = {"type": "json_object"}
 
@@ -83,4 +93,4 @@ def chat_completion(
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    return str(data["choices"][0]["message"]["content"])
+    return str(data["choices"][0]["message"].get("content") or "")

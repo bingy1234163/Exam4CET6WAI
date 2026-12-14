@@ -48,7 +48,7 @@ To generate exams, run AI writing grading, or synthesize skill rules with an LLM
 # Option A: Kimi (Moonshot AI — primary)
 export KIMI_API_KEY="your-kimi-key"                  # or MOONSHOT_API_KEY
 export KIMI_BASE_URL="https://api.moonshot.cn/v1"    # optional
-export KIMI_MODEL="kimi-k2-turbo-preview"            # optional
+export KIMI_MODEL="kimi-k2.6"                        # optional
 
 # Option B: DeepSeek (fallback if KIMI_API_KEY is not set)
 export DEEPSEEK_API_KEY="your-deepseek-key"
