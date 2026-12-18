@@ -95,3 +95,6 @@ class ChatMessageRequest(BaseModel):
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=6000)
     base_wpm: int = Field(160, ge=90, le=260)
+    voice_preset: str = Field("helen", max_length=32)
+    dialogue_mode: bool = True
+    speaker_voices: Optional[Dict[str, str]] = None

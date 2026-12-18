@@ -175,3 +175,62 @@ def test_per_tester_session_isolation(client: TestClient):
     assert "ubiquitous" not in bob_words
     alice_words = [c["word"] for c in client.get("/api/vocab", headers=h_alice).json()["cards"]]
     assert "ubiquitous" in alice_words
+
+
+def test_audio_voices_and_dialogue_cast(client: TestClient):
+    from backend.app.services.tts import infer_dialogue_cast
+
+    voices = client.get("/api/audio/voices").json()["voices"]
+    ids = {v["id"] for v in voices}
+    assert {"helen", "arthur", "john", "clara", "anna", "peter", "mia", "morgan"}.issubset(ids)
+
+    dialog = (
+        "M: Professor Lin, I am an undergraduate student applying for the summer fellowship.\n"
+        "W: Thanks for stopping by, David. Let's review your research proposal."
+    )
+    cast = infer_dialogue_cast(dialog)
+    assert cast["M"] == "peter"
+    assert cast["W"] == "clara"
+    assert cast["M"] != cast["W"]
+
+    tts_res = client.post(
+        "/api/audio/tts",
+        json={"text": dialog, "base_wpm": 160, "voice_preset": "helen", "dialogue_mode": True},
+    )
+    assert tts_res.status_code == 200
+    assert "X-Dialogue-Cast" in tts_res.headers
+
+
+def test_listening_chat_priority_evidence(client: TestClient):
+    exam = client.get("/api/exams/cet6-mock-demo-001").json()
+    lec = exam["payload"]["sections"]["listening"]["lectures"][0]
+    qs = lec["questions"]
+    assert len(qs) >= 2
+    target_q = qs[-1]["number"]
+
+    resp = client.post(
+        "/api/chat/message",
+        json={
+            "message": f"Replay the evidence for Q{target_q} and explain the answer.",
+            "context": {
+                "active_tab": "listening",
+                "exam_id": "cet6-mock-demo-001",
+                "section": "listening",
+                "subsection": "listening.lectures",
+                "question_number": target_q,
+                "audio_item_id": lec["id"],
+                "audio_title": lec["title"],
+                "audio_script": lec["script"],
+            },
+            "voice_mode": True,
+        },
+    ).json()
+
+    clip_widgets = [w for w in resp["widgets"] if w["type"] == "listening_clip"]
+    assert len(clip_widgets) == 1
+    payload = clip_widgets[0]["payload"]
+    assert payload["focused_question"]["question_number"] == target_q
+    assert len(payload["evidence_items"]) == len(qs)
+    focused_line = payload["script_lines"][payload["focus_line_index"]]["text"]
+    assert resp["audio_clip"]["text"] == focused_line
+

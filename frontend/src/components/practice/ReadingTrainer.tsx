@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { BookOpen, Sparkles } from "lucide-react";
+import { CopyButton } from "@/components/common/CopyButton";
 import { api } from "@/lib/api";
 import type { ChatContextPayload } from "@/lib/types";
 
@@ -98,18 +99,21 @@ export function ReadingTrainer({
         </div>
 
         {highlighted && (
-          <button
-            onClick={() =>
-              onAskChat(`Break down this sentence and save key vocabulary: "${highlighted}"`, {
-                section: "reading",
-                subsection: sub,
-                selected_text: highlighted,
-              })
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200"
-          >
-            <Sparkles className="h-3.5 w-3.5" /> Ask Chat about Selection
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CopyButton text={highlighted} label="Copy Selection" />
+            <button
+              onClick={() =>
+                onAskChat(`Break down this sentence and save key vocabulary: "${highlighted}"`, {
+                  section: "reading",
+                  subsection: sub,
+                  selected_text: highlighted,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Ask Chat about Selection
+            </button>
+          </div>
         )}
       </div>
 
@@ -131,7 +135,8 @@ export function ReadingTrainer({
                 <BookOpen className="h-4 w-4" />
                 <span>{activeCareful.title}</span>
               </div>
-              <div className="flex gap-1">
+              <div className="flex items-center gap-1.5">
+                <CopyButton text={activeCareful.text || ""} label="Copy Passage" />
                 {carefulPassages.map((_: unknown, i: number) => (
                   <button
                     key={i}
@@ -146,9 +151,9 @@ export function ReadingTrainer({
               </div>
             </div>
             <p className="text-xs text-slate-400">
-              Tip: Highlight any sentence to trigger Highlight-to-Ask in Context Chat.
+              Tip: Highlight any sentence to copy or trigger Highlight-to-Ask in Context Chat.
             </p>
-            <div className="text-sm leading-7 text-slate-800 whitespace-pre-line">
+            <div className="text-sm leading-7 text-slate-800 whitespace-pre-line select-text">
               {activeCareful.text}
             </div>
           </div>
@@ -164,10 +169,22 @@ export function ReadingTrainer({
                   </div>
                   <div className="space-y-1.5">
                     {Object.entries(q.options || {}).map(([k, v]) => (
-                      <button
+                      <div
                         key={k}
-                        onClick={() => setAnswers((p) => ({ ...p, [String(q.number)]: k }))}
-                        className={`w-full text-left rounded-md border px-2.5 py-1.5 text-xs ${
+                        role="radio"
+                        aria-checked={answers[String(q.number)] === k}
+                        tabIndex={0}
+                        onClick={() => {
+                          if (window.getSelection()?.toString().trim()) return;
+                          setAnswers((p) => ({ ...p, [String(q.number)]: k }));
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setAnswers((p) => ({ ...p, [String(q.number)]: k }));
+                          }
+                        }}
+                        className={`w-full cursor-pointer select-text text-left rounded-md border px-2.5 py-1.5 text-xs ${
                           answers[String(q.number)] === k
                             ? "border-indigo-600 bg-indigo-50 font-semibold text-indigo-950"
                             : "border-slate-200 hover:bg-slate-50"
@@ -175,7 +192,7 @@ export function ReadingTrainer({
                       >
                         <strong className="mr-1.5">{k}.</strong>
                         {String(v)}
-                      </button>
+                      </div>
                     ))}
                   </div>
                   {fb && (

@@ -7,6 +7,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Pause,
   Play,
   Repeat,
   Send,
@@ -16,6 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { CopyButton } from "@/components/common/CopyButton";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
 import type { ChatContextPayload, ChatMessage, ChatWidget } from "@/lib/types";
@@ -35,6 +37,7 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
   const [listeningMic, setListeningMic] = useState(false);
   const [drillSelections, setDrillSelections] = useState<Record<string, string>>({});
   const [savedWords, setSavedWords] = useState<Record<string, boolean>>({});
+  const [clipFocusOverride, setClipFocusOverride] = useState<Record<string, number>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const lastExtIdRef = useRef<number>(0);
 
@@ -110,46 +113,118 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
       const p = w.payload;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const lines: any[] = p.script_lines || [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const evidenceItems: any[] = p.evidence_items || [];
+      const activeFocusIdx =
+        clipFocusOverride[wKey] !== undefined ? clipFocusOverride[wKey] : (p.focus_line_index ?? 0);
+      const activeEvidence =
+        evidenceItems.find((e) => e.line_index === activeFocusIdx) || p.focused_question || null;
+      const isClipActive =
+        (audio.isPlaying || audio.isPaused || audio.isLoading) &&
+        audio.activeSource?.startsWith(`chat-clip-${wKey}`);
       return (
         <div key={wKey} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
-              <Headphones className="h-3.5 w-3.5" /> {p.title}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5 select-text">
+              <Headphones className="h-3.5 w-3.5 shrink-0" /> {p.title}
             </span>
-            {(audio.isPlaying || audio.isLoading) && audio.activeSource?.startsWith(`chat-clip-${wKey}`) && (
-              <button
-                onClick={audio.stop}
-                className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
-              >
-                <Square className="h-2.5 w-2.5" /> Stop
-              </button>
-            )}
+            <div className="flex items-center gap-1">
+              {isClipActive && !audio.isLoading && (
+                <button
+                  onClick={audio.togglePause}
+                  className="inline-flex items-center gap-1 rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-600"
+                >
+                  {audio.isPaused ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                  {audio.isPaused ? "Resume" : "Pause"}
+                </button>
+              )}
+              {isClipActive && (
+                <button
+                  onClick={audio.stop}
+                  className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                >
+                  <Square className="h-2.5 w-2.5" /> Stop
+                </button>
+              )}
+            </div>
           </div>
-          <div className="space-y-1 max-h-40 overflow-y-auto">
+
+          {evidenceItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {evidenceItems.map((ev) => {
+                const isSelected = ev.line_index === activeFocusIdx;
+                const targetLine = lines[ev.line_index];
+                return (
+                  <button
+                    key={ev.question_number}
+                    type="button"
+                    onClick={() => {
+                      setClipFocusOverride((prev) => ({ ...prev, [wKey]: ev.line_index }));
+                      if (targetLine?.text) {
+                        audio.speak(`chat-clip-${wKey}-${ev.line_index}`, targetLine.text, { rate: 0.9 });
+                      }
+                    }}
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border transition-colors ${
+                      isSelected
+                        ? "bg-indigo-600 text-white border-indigo-600"
+                        : ev.missed
+                        ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+                        : "bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                    }`}
+                    title={`Jump to Q${ev.question_number} answer evidence (${ev.priority_label})`}
+                  >
+                    Q{ev.question_number} {ev.missed ? "Missed" : "Evidence"}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {activeEvidence && (
+            <div className="rounded bg-white/90 border border-indigo-200 px-2.5 py-1.5 text-[11px] text-slate-700 select-text">
+              <span className="font-bold text-indigo-800">
+                Q{activeEvidence.question_number} ({activeEvidence.priority_label}):
+              </span>{" "}
+              Answer <strong>{activeEvidence.answer}</strong>
+              {activeEvidence.answer_text ? ` — ${activeEvidence.answer_text}` : ""}
+            </div>
+          )}
+
+          <div className="space-y-1 max-h-44 overflow-y-auto">
             {lines.map((ln) => {
-              const focused = ln.index === p.focus_line_index;
+              const focused = ln.index === activeFocusIdx;
               return (
                 <div
                   key={ln.index}
                   className={`flex items-start justify-between gap-2 rounded p-1.5 text-[11px] ${
-                    focused ? "bg-white border border-indigo-300 font-medium" : "text-slate-700"
+                    focused ? "bg-white border border-indigo-400 font-medium text-indigo-950" : "text-slate-700"
                   }`}
                 >
-                  <span>{ln.text}</span>
+                  <span className="select-text">
+                    <span className="font-mono text-[10px] text-slate-400 mr-1">#{ln.index + 1}</span>
+                    {focused && (
+                      <span className="mr-1 rounded bg-indigo-100 px-1 py-0.5 text-[9px] font-bold text-indigo-700">
+                        KEY
+                      </span>
+                    )}
+                    {ln.text}
+                  </span>
                   <div className="shrink-0 flex gap-1">
                     <button
-                      onClick={() =>
-                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.9 })
-                      }
+                      onClick={() => {
+                        setClipFocusOverride((prev) => ({ ...prev, [wKey]: ln.index }));
+                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.9 });
+                      }}
                       className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] text-white"
                       title="Play line"
                     >
                       <Play className="h-2.5 w-2.5" />
                     </button>
                     <button
-                      onClick={() =>
-                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.85, loop: true })
-                      }
+                      onClick={() => {
+                        setClipFocusOverride((prev) => ({ ...prev, [wKey]: ln.index }));
+                        audio.speak(`chat-clip-${wKey}-${ln.index}`, ln.text, { rate: 0.85, loop: true });
+                      }}
                       className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[10px] text-indigo-700"
                       title="Loop line at 0.85x"
                     >
@@ -275,6 +350,19 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
             <span className="text-sm font-bold text-slate-900">Context-Aware AI Coach</span>
           </div>
           <div className="flex items-center gap-1.5">
+            <select
+              value={audio.voicePreset}
+              onChange={(e) => audio.setVoicePreset(e.target.value)}
+              className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] text-slate-700"
+              title="Voice tone for chat & listening audio"
+              aria-label="Voice tone"
+            >
+              {audio.voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} ({v.accent})
+                </option>
+              ))}
+            </select>
             <button
               onClick={() => {
                 if (voiceReply) audio.stop();
@@ -313,16 +401,22 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
           )}
         </div>
 
-        {/* Always-accessible Now Playing / Stop bar whenever audio is active */}
-        {(audio.isPlaying || audio.isLoading) && (
-          <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] text-rose-900">
+        {/* Always-accessible Now Playing / Pause / Stop bar whenever audio is active */}
+        {(audio.isPlaying || audio.isPaused || audio.isLoading) && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] text-rose-900">
             {audio.isLoading ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-rose-600" />
             ) : (
               <Volume2 className="h-3.5 w-3.5 shrink-0 text-rose-600" />
             )}
             <span className="font-semibold shrink-0">
-              {audio.isLoading ? "Loading…" : audio.isLooping ? "Looping" : "Playing"}
+              {audio.isLoading
+                ? "Loading…"
+                : audio.isPaused
+                ? "Paused"
+                : audio.isLooping
+                ? "Looping"
+                : "Playing"}
             </span>
             <input
               type="range"
@@ -335,6 +429,16 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
               className="min-w-0 flex-1 accent-rose-600 cursor-pointer"
               aria-label="Chat audio progress"
             />
+            {!audio.isLoading && (
+              <button
+                onClick={audio.togglePause}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-600"
+                title={audio.isPaused ? "Resume audio" : "Pause audio"}
+              >
+                {audio.isPaused ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                {audio.isPaused ? "Resume" : "Pause"}
+              </button>
+            )}
             <button
               onClick={audio.stop}
               className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-rose-700"
@@ -364,31 +468,47 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
                   : "bg-slate-100 text-slate-900 border border-slate-200"
               }`}
             >
-              <div>{m.content}</div>
-              {m.role === "assistant" && m.audio_clip?.text && (() => {
-                const isThisPlaying =
-                  (audio.isPlaying || audio.isLoading) &&
-                  (audio.activeSource === `chat-reply-${m.id}` || audio.activeSource === `chat-msg-${m.id}`);
-                return isThisPlaying ? (
-                  <button
-                    onClick={audio.stop}
-                    className="mt-2 inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
-                  >
-                    <Square className="h-2.5 w-2.5" /> Stop Audio
-                  </button>
-                ) : (
-                  <button
-                    onClick={() =>
-                      audio.speak(`chat-msg-${m.id}`, m.audio_clip!.text, {
-                        rate: m.audio_clip!.speed || 1.0,
-                      })
-                    }
-                    className="mt-2 inline-flex items-center gap-1 rounded bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
-                  >
-                    <Volume2 className="h-3 w-3" /> Play Audio Reply
-                  </button>
-                );
-              })()}
+              <div className="select-text whitespace-pre-wrap">{m.content}</div>
+              {m.role === "assistant" && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {m.audio_clip?.text && (() => {
+                    const isThisActive =
+                      (audio.isPlaying || audio.isPaused || audio.isLoading) &&
+                      (audio.activeSource === `chat-reply-${m.id}` || audio.activeSource === `chat-msg-${m.id}`);
+                    return isThisActive ? (
+                      <>
+                        {!audio.isLoading && (
+                          <button
+                            onClick={audio.togglePause}
+                            className="inline-flex items-center gap-1 rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-600"
+                          >
+                            {audio.isPaused ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                            {audio.isPaused ? "Resume" : "Pause"}
+                          </button>
+                        )}
+                        <button
+                          onClick={audio.stop}
+                          className="inline-flex items-center gap-1 rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                        >
+                          <Square className="h-2.5 w-2.5" /> Stop Audio
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          audio.speak(`chat-msg-${m.id}`, m.audio_clip!.text, {
+                            rate: m.audio_clip!.speed || 1.0,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                      >
+                        <Volume2 className="h-3 w-3" /> Play Audio Reply
+                      </button>
+                    );
+                  })()}
+                  <CopyButton text={m.content} label="Copy" />
+                </div>
+              )}
               {(m.widgets || []).map((w, i) => renderWidget(w, m.id, i))}
             </div>
           </div>

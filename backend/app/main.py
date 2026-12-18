@@ -35,7 +35,7 @@ from .services.chat_agent import get_chat_history, handle_chat_message
 from .services.grading import grade_mcq_submission, grade_translation, grade_writing
 from .services.pdca_roi import get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
-from .services.tts import synthesize_audio
+from .services.tts import infer_dialogue_cast, list_voice_presets, synthesize_audio
 
 
 @asynccontextmanager
@@ -526,17 +526,32 @@ def clear_chat_history(user_id: str = Depends(get_user_id)) -> Dict[str, str]:
         conn.close()
 
 
+@app.get("/api/audio/voices")
+def audio_voices() -> Dict[str, Any]:
+    return {"voices": list_voice_presets()}
+
+
 @app.post("/api/audio/tts")
 def audio_tts(body: TtsRequest) -> Response:
-    result = synthesize_audio(body.text, base_wpm=body.base_wpm)
+    result = synthesize_audio(
+        body.text,
+        base_wpm=body.base_wpm,
+        voice_preset=body.voice_preset,
+        dialogue_mode=body.dialogue_mode,
+        speaker_voices=body.speaker_voices,
+    )
     if not result:
         raise HTTPException(
             status_code=501,
             detail="Server TTS binary is unavailable; use browser speechSynthesis fallback.",
         )
     audio_bytes, media_type = result
+    cast = infer_dialogue_cast(body.text, overrides=body.speaker_voices) if body.dialogue_mode else {}
+    headers = {"Cache-Control": "public, max-age=3600"}
+    if cast:
+        headers["X-Dialogue-Cast"] = json.dumps(cast)
     return Response(
         content=audio_bytes,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers=headers,
     )

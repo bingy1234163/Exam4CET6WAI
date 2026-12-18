@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { PenTool, Sparkles } from "lucide-react";
+import { CopyButton } from "@/components/common/CopyButton";
 import { api } from "@/lib/api";
 import type { RubricResult } from "@/lib/types";
 
@@ -94,10 +95,16 @@ export function WritingTranslationStudio({
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 text-sm leading-relaxed text-slate-800">
-          <div className="text-xs font-bold uppercase text-indigo-700 mb-1 flex items-center gap-1.5">
-            <PenTool className="h-3.5 w-3.5" />
-            {sub === "writing" ? "CET-6 Writing Prompt (150–200 words)" : "Chinese Source Passage"}
+        <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 text-sm leading-relaxed text-slate-800 select-text">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="text-xs font-bold uppercase text-indigo-700 flex items-center gap-1.5">
+              <PenTool className="h-3.5 w-3.5" />
+              {sub === "writing" ? "CET-6 Writing Prompt (150–200 words)" : "Chinese Source Passage"}
+            </div>
+            <CopyButton
+              text={(sub === "writing" ? writingData?.prompt : translationData?.source_chinese) || ""}
+              label="Copy Prompt"
+            />
           </div>
           {sub === "writing" ? writingData?.prompt : translationData?.source_chinese}
         </div>
@@ -145,16 +152,22 @@ export function WritingTranslationStudio({
           <div className="space-y-2.5">
             <div className="text-xs font-bold uppercase text-slate-700">Inline Rubric Diff & Live Rewrite Hints</div>
             {result.diffs.map((d, idx) => (
-              <div key={idx} className="rounded-lg border border-slate-200 p-3 text-xs space-y-1">
-                <div className="text-rose-700 line-through">{d.original}</div>
+              <div key={idx} className="rounded-lg border border-slate-200 p-3 text-xs space-y-1 select-text">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-rose-700 line-through">{d.original}</div>
+                  <CopyButton text={d.improved} label="Copy" />
+                </div>
                 <div className="text-emerald-800 font-semibold">{d.improved}</div>
                 <div className="text-slate-500">{d.reason}</div>
               </div>
             ))}
           </div>
 
-          <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3.5 text-xs">
-            <div className="font-bold text-indigo-900 mb-1">550-Band Upgrade Sample</div>
+          <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3.5 text-xs select-text">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <div className="font-bold text-indigo-900">550-Band Upgrade Sample</div>
+              <CopyButton text={result.upgrade_550_sample} label="Copy Sample" />
+            </div>
             <p className="text-indigo-950 leading-relaxed">{result.upgrade_550_sample}</p>
           </div>
         </div>

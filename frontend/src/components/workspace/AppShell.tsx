@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   PenTool,
+  Type,
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -40,10 +41,101 @@ const NAV_ITEMS: { id: MainTab; label: string; icon: React.ComponentType<{ class
   { id: "vocab", label: "Mistakes & SRS", icon: BookMarked },
 ];
 
+type FontSizeKey = "sm" | "md" | "lg" | "xl";
+
+const FONT_SIZE_STORAGE_KEY = "exam4cet6wai_font_size";
+const FONT_SIZE_OPTIONS: { key: FontSizeKey; label: string; rootPx: number; title: string }[] = [
+  { key: "sm", label: "S", rootPx: 14, title: "Small font (14px)" },
+  { key: "md", label: "M", rootPx: 16, title: "Default font (16px)" },
+  { key: "lg", label: "L", rootPx: 18, title: "Large font (18px)" },
+  { key: "xl", label: "XL", rootPx: 20, title: "Extra large font (20px)" },
+];
+
+const CHAT_WIDTH_STORAGE_KEY = "exam4cet6wai_chat_width";
+const DEFAULT_CHAT_WIDTH = 400;
+const MIN_CHAT_WIDTH = 280;
+const MAX_CHAT_WIDTH = 680;
+const MIN_MAIN_WIDTH = 480;
+
+function clampChatWidth(width: number, viewportWidth: number): number {
+  const maxByViewport = Math.min(MAX_CHAT_WIDTH, Math.floor(viewportWidth * 0.55), viewportWidth - MIN_MAIN_WIDTH);
+  const upper = Math.max(MIN_CHAT_WIDTH, maxByViewport);
+  return Math.max(MIN_CHAT_WIDTH, Math.min(upper, Math.round(width)));
+}
+
 export function AppShell() {
   const [activeTab, setActiveTab] = useState<MainTab>("dashboard");
   const [subHint, setSubHint] = useState<string | undefined>(undefined);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [fontSize, setFontSize] = useState<FontSizeKey>("md");
+  const [chatWidth, setChatWidth] = useState<number>(DEFAULT_CHAT_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
+
+  useEffect(() => {
+    try {
+      const savedWidth = Number(window.localStorage.getItem(CHAT_WIDTH_STORAGE_KEY));
+      if (Number.isFinite(savedWidth) && savedWidth >= MIN_CHAT_WIDTH) {
+        setChatWidth(clampChatWidth(savedWidth, window.innerWidth));
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    const onResize = () => {
+      setChatWidth((prev) => clampChatWidth(prev, window.innerWidth));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const next = clampChatWidth(window.innerWidth - e.clientX, window.innerWidth);
+      setChatWidth(next);
+    };
+    const onMouseUp = () => {
+      setIsResizing(false);
+    };
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, String(chatWidth));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [chatWidth]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(FONT_SIZE_STORAGE_KEY) as FontSizeKey | null;
+      if (saved && FONT_SIZE_OPTIONS.some((opt) => opt.key === saved)) {
+        setFontSize(saved);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const match = FONT_SIZE_OPTIONS.find((opt) => opt.key === fontSize) ?? FONT_SIZE_OPTIONS[1];
+    document.documentElement.style.fontSize = `${match.rootPx}px`;
+    try {
+      window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, fontSize);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [fontSize]);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [roi, setRoi] = useState<PdcaRoiResponse | null>(null);
@@ -164,7 +256,30 @@ export function AppShell() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+              role="group"
+              aria-label="Font size"
+            >
+              <Type className="ml-1.5 mr-1 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              {FONT_SIZE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  title={opt.title}
+                  aria-pressed={fontSize === opt.key}
+                  onClick={() => setFontSize(opt.key)}
+                  className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                    fontSize === opt.key
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600">
               <span>Est. <strong>{profile.estimated_score}</strong> / {profile.target_score}</span>
               <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
@@ -272,8 +387,29 @@ export function AppShell() {
             </div>
           </main>
 
+          {/* Movable Separator (Desktop lg+) */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize main and chat panels (double-click to reset)"
+            title="Drag to resize panels · Double-click to reset"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setIsResizing(true);
+            }}
+            onDoubleClick={() => setChatWidth(clampChatWidth(DEFAULT_CHAT_WIDTH, window.innerWidth))}
+            className={`hidden lg:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center transition-colors group ${
+              isResizing ? "bg-indigo-500" : "bg-slate-200/80 hover:bg-indigo-400"
+            }`}
+          >
+            <div className="h-10 w-0.5 rounded-full bg-slate-400 group-hover:bg-white" />
+          </div>
+
           {/* Desktop Docked Context-Aware Chat */}
-          <div className="hidden lg:block w-[390px] xl:w-[420px] shrink-0 h-full">
+          <div
+            style={{ width: `${chatWidth}px` }}
+            className="hidden lg:block shrink-0 h-full"
+          >
             <ContextChatPanel
               context={chatContext}
               externalPrompt={externalPrompt}

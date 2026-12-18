@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from cet6_studio.llm_client import chat_completion, is_llm_configured
 
@@ -28,6 +28,117 @@ def _segment_script(script: str) -> List[Dict[str, Any]]:
         lines.append({"index": idx, "text": text, "start_sec": round(cursor, 1), "end_sec": round(cursor + dur, 1)})
         cursor += dur
     return lines
+
+
+STOPWORDS = {
+    "that", "this", "with", "from", "have", "were", "been", "their", "they", "them",
+    "about", "which", "would", "could", "should", "there", "where", "when", "what",
+    "into", "more", "most", "some", "such", "than", "then", "also", "only", "very",
+    "speaker", "lecture", "passage", "conversation", "according", "correct", "answer",
+    "option", "choice", "question", "states", "mentions", "explains",
+}
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z]{4,}|\d+", (text or "").lower())
+        if tok not in STOPWORDS
+    }
+
+
+def _score_line_for_question(line_text: str, q: Dict[str, Any]) -> float:
+    line_tokens = _content_tokens(line_text)
+    if not line_tokens:
+        return 0.0
+    ans_key = str(q.get("answer", "")).strip()
+    options = q.get("options") or {}
+    ans_text = str(options.get(ans_key, "")) if isinstance(options, dict) else ""
+    stem_text = str(q.get("stem", ""))
+    expl_text = str(q.get("explanation", ""))
+
+    score = (
+        3.0 * len(line_tokens & _content_tokens(ans_text))
+        + 2.5 * len(line_tokens & _content_tokens(expl_text))
+        + 1.5 * len(line_tokens & _content_tokens(stem_text))
+    )
+    # Bonus for matching exact multi-word phrases from explanation or answer
+    lower_line = line_text.lower()
+    for phrase in re.findall(r"['\"]([^'\"]{6,50})['\"]", expl_text):
+        if phrase.lower() in lower_line:
+            score += 8.0
+    return score
+
+
+def _select_priority_evidence(
+    conn: sqlite3.Connection,
+    user_id: str,
+    item: Dict[str, Any],
+    lines: List[Dict[str, Any]],
+    asked_q_num: Optional[int],
+    explicit_line_idx: Optional[int],
+) -> Tuple[int, Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Select the highest-priority answer-evidence sentence: asked Q# -> missed Q# -> first answer-bearing Q#."""
+    questions = item.get("questions") or []
+    if not lines:
+        return (0, None, [])
+
+    missed_nums = {
+        int(r["question_number"])
+        for r in conn.execute(
+            "SELECT question_number FROM mistakes WHERE user_id = ? AND mastered = 0",
+            (user_id,),
+        ).fetchall()
+        if r["question_number"] is not None
+    }
+
+    evidence_items: List[Dict[str, Any]] = []
+    for q in questions:
+        q_num = int(q.get("number", 0))
+        best_idx = 0
+        best_score = -1.0
+        for idx, ln in enumerate(lines):
+            sc = _score_line_for_question(ln["text"], q)
+            if sc > best_score:
+                best_score = sc
+                best_idx = idx
+        ans_key = str(q.get("answer", "")).strip()
+        options = q.get("options") or {}
+        ans_text = str(options.get(ans_key, "")) if isinstance(options, dict) else ""
+        is_missed = q_num in missed_nums
+        evidence_items.append(
+            {
+                "question_number": q_num,
+                "line_index": best_idx,
+                "answer": ans_key,
+                "answer_text": ans_text,
+                "stem": str(q.get("stem", "")),
+                "explanation": str(q.get("explanation", "")),
+                "missed": is_missed,
+                "priority_label": "Missed Q" if is_missed else "Answer Point",
+                "match_score": round(best_score, 2),
+            }
+        )
+
+    # Priority 1: Asked question
+    focused_q = next((e for e in evidence_items if asked_q_num and e["question_number"] == asked_q_num), None)
+    if focused_q:
+        focused_q["priority_label"] = "Asked Q"
+        return (focused_q["line_index"], focused_q, evidence_items)
+
+    # Priority 2: Missed question in this item
+    missed_q = next((e for e in evidence_items if e["missed"]), None)
+    if missed_q:
+        return (missed_q["line_index"], missed_q, evidence_items)
+
+    # Priority 3: Highest-match answer-bearing question in this item
+    if evidence_items:
+        top_q = max(evidence_items, key=lambda e: e["match_score"])
+        return (top_q["line_index"], top_q, evidence_items)
+
+    # Fallback if item has no questions
+    fallback_idx = explicit_line_idx if explicit_line_idx is not None else min(1, len(lines) - 1)
+    return (max(0, min(fallback_idx, len(lines) - 1)), None, [])
 
 
 def _find_listening_item(conn: sqlite3.Connection, exam_id: str, item_id: Optional[str] = None) -> Dict[str, Any]:
@@ -105,30 +216,75 @@ def handle_chat_message(
     reply_parts: List[str] = []
 
     # 1. Audio replay / listening review intent
+    evidence_prompt_block = ""
     if any(k in msg_lower for k in ("replay", "audio", "listen", "clip", "loop", "pronounc", "听", "音频", "重播")) or (
         context.section == "listening" and any(k in msg_lower for k in ("explain", "why", "sentence", "miss"))
     ):
         item = _find_listening_item(conn, context.exam_id, context.audio_item_id)
         script = context.audio_script or item.get("script", "")
         lines = _segment_script(script)
-        focus_idx = context.focus_line_index if context.focus_line_index is not None else min(2, max(0, len(lines) - 1))
-        tool_calls.append({"tool": "seek_audio", "args": {"item_id": item.get("id", "lec-1"), "focus_line_index": focus_idx}})
+        asked_q_num = context.question_number
+        if not asked_q_num:
+            qm = re.search(r"\bQ(\d{1,2})\b", message, re.IGNORECASE)
+            if qm:
+                asked_q_num = int(qm.group(1))
+        focus_idx, focused_q, evidence_items = _select_priority_evidence(
+            conn,
+            user_id=user_id,
+            item=item,
+            lines=lines,
+            asked_q_num=asked_q_num,
+            explicit_line_idx=context.focus_line_index,
+        )
+        tool_calls.append(
+            {
+                "tool": "seek_audio",
+                "args": {
+                    "item_id": item.get("id", "lec-1"),
+                    "focus_line_index": focus_idx,
+                    "question_number": focused_q["question_number"] if focused_q else None,
+                },
+            }
+        )
         clip_payload = {
             "title": context.audio_title or item.get("title", "CET-6 Listening Review Clip"),
-            "script_lines": lines[:8],
+            "script_lines": lines,
             "focus_line_index": focus_idx,
+            "focused_question": focused_q,
+            "evidence_items": evidence_items,
             "speed": 0.9,
         }
         widgets.append({"type": "listening_clip", "payload": clip_payload})
+        focused_line_text = lines[focus_idx]["text"] if lines else script[:180]
         audio_clip = {
-            "text": lines[focus_idx]["text"] if lines else script[:180],
-            "title": clip_payload["title"],
+            "text": focused_line_text,
+            "title": (
+                f"{clip_payload['title']} · Q{focused_q['question_number']} Evidence"
+                if focused_q
+                else clip_payload["title"]
+            ),
             "speed": 0.9,
         }
-        reply_parts.append(
-            f"Loaded the exact listening evidence clip (**{clip_payload['title']}**, line #{focus_idx + 1}). "
-            "Use single-sentence loop or 0.85x speed right inside the card to catch the contrast signpost."
-        )
+        if focused_q:
+            reply_parts.append(
+                f"Loaded the answer-evidence clip for **Q{focused_q['question_number']}** "
+                f"(**{clip_payload['title']}**, line #{focus_idx + 1}, priority: {focused_q['priority_label']}). "
+                f"Key sentence: \"{focused_line_text}\" — this supports **{focused_q['answer']}. {focused_q['answer_text']}**. "
+                f"{focused_q['explanation']}"
+            )
+            evidence_prompt_block = (
+                f"\nExact played audio sentence (line #{focus_idx + 1}): {focused_line_text}\n"
+                f"Focused Question Q{focused_q['question_number']} ({focused_q['priority_label']}): {focused_q['stem']}\n"
+                f"Correct Answer: {focused_q['answer']}. {focused_q['answer_text']}\n"
+                f"Official Explanation: {focused_q['explanation']}\n"
+                "IMPORTANT: Ground your coaching directly in the exact played audio sentence above and explain why it proves the correct answer."
+            )
+        else:
+            reply_parts.append(
+                f"Loaded the listening evidence clip (**{clip_payload['title']}**, line #{focus_idx + 1}): "
+                f"\"{focused_line_text}\". Use Pause/Resume or single-sentence loop inside the card to review it."
+            )
+            evidence_prompt_block = f"\nExact played audio sentence (line #{focus_idx + 1}): {focused_line_text}\n"
 
     # 2. Micro-drill / mistake remediation intent
     if any(k in msg_lower for k in ("drill", "practice", "quiz", "mistake", "weak", "刷", "错题", "练习")):
@@ -254,7 +410,7 @@ def handle_chat_message(
                         "role": "user",
                         "content": (
                             f"Student message: {message}\n"
-                            f"Context: {ctx_summary}\n"
+                            f"Context: {ctx_summary}{evidence_prompt_block}\n"
                             f"Baseline factual summary: {reply_text}"
                         ),
                     },
