@@ -1,10 +1,12 @@
 export type MainTab =
   | "dashboard"
+  | "mock"
   | "analytics"
   | "listening"
   | "reading"
   | "writing"
-  | "vocab";
+  | "vocab"
+  | "demo";
 
 export interface UserProfile {
   id: string;
@@ -16,6 +18,13 @@ export interface UserProfile {
   weekday_minutes_map: Record<string, number>;
   estimated_score: number;
   pdca_stage: "PLAN" | "DO" | "CHECK" | "ACT";
+  chat_retention_days?: number;
+}
+
+export interface SubsectionMethodology {
+  title: string;
+  steps: string[];
+  exam_rule: string;
 }
 
 export interface RoiRanking {
@@ -28,6 +37,83 @@ export interface RoiRanking {
   expected_gain_pts: number;
   roi_score: number;
   rationale: string;
+  methodology?: SubsectionMethodology;
+}
+
+export interface AreaPdcaSummary {
+  area: "listening" | "reading" | "writing";
+  label: string;
+  weight_pct: number;
+  current_score: number;
+  previous_score: number;
+  delta_vs_previous: number;
+  target_score: number;
+  max_score: number;
+  gap_to_target: number;
+  target_accuracy_pct: number;
+  milestone: {
+    current_score: number;
+    next_level_target: number;
+    final_target: number;
+    score_gap: number;
+    progress_pct: number;
+  };
+  priority_subsection: RoiRanking;
+  subsections: RoiRanking[];
+  unmastered_mistakes: number;
+  pdca_steps: { stage: string; title: string; summary: string }[];
+}
+
+export interface MockExamReport {
+  attempt_id: string;
+  exam_id: string;
+  exam_title: string;
+  mode: "timed" | "flexible";
+  duration_sec: number;
+  analysis: {
+    total_score: number;
+    previous_total: number;
+    delta_vs_previous: number;
+    answered_mcq: number;
+    total_mcq: number;
+    missed_logged: number;
+    section_breakdown: {
+      section: string;
+      label: string;
+      score: number;
+      max_score: number;
+      target: number;
+      gap_to_target: number;
+      accuracy_pct: number;
+    }[];
+    subsection_breakdown: {
+      key: string;
+      label: string;
+      tab: MainTab;
+      subsection: string;
+      weight_pct: number;
+      correct: number | null;
+      total: number | null;
+      accuracy_pct: number;
+    }[];
+    error_tags: { error_type: string; count: number }[];
+    writing_rubric: RubricResult;
+    translation_rubric: RubricResult;
+  };
+  priority: RoiRanking[];
+  suggested_materials: PdcaRoiResponse["selected_materials"];
+  methodologies: {
+    key: string;
+    label: string;
+    tab: MainTab;
+    subsection: string;
+    expected_gain_pts: number;
+    methodology: SubsectionMethodology;
+  }[];
+  target: {
+    milestone: PdcaRoiResponse["milestone"];
+    section_targets: Record<string, number>;
+  };
 }
 
 export interface PdcaRoiResponse {
@@ -185,8 +271,25 @@ export interface ChatMessage {
   created_at: string;
 }
 
+export interface ChatExchangeSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  active_tab: string;
+  messages: ChatMessage[];
+}
+
+export interface ChatHistoryBundle {
+  active_tab: string;
+  retention_days: number;
+  total_chats: number;
+  messages: ChatMessage[];
+  history_titles: ChatExchangeSummary[];
+}
+
 export interface RubricResult {
   section: "writing" | "translation";
+  grading_source?: "ai_llm" | "rule_based";
   score_106_5: number;
   band: string;
   band_note: string;

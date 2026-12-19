@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { BookOpen, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
+import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
 import { api } from "@/lib/api";
 import type { ChatContextPayload } from "@/lib/types";
 
@@ -33,6 +34,7 @@ export function ReadingTrainer({
     Record<number, { is_correct: boolean; correct_answer: string; explanation: string }>
   >({});
   const [scoreBanner, setScoreBanner] = useState("");
+  const [pdcaRefresh, setPdcaRefresh] = useState(0);
   const [highlighted, setHighlighted] = useState("");
 
   const captureSelection = () => {
@@ -60,6 +62,7 @@ export function ReadingTrainer({
     setScoreBanner(
       `Scored ${res.correct_count}/${res.total_graded} (${res.accuracy_pct}%) · Estimated Total: ${res.estimated_total_710}`
     );
+    setPdcaRefresh((n) => n + 1);
     onSubmitted();
   };
 
@@ -70,6 +73,22 @@ export function ReadingTrainer({
 
   return (
     <div className="space-y-5">
+      <AreaPdcaBar
+        area="reading"
+        refreshKey={pdcaRefresh}
+        onFocusSubsection={(subsection) => {
+          if (
+            subsection === "reading_c_careful" ||
+            subsection === "reading_b_matching" ||
+            subsection === "reading_a_banked_cloze"
+          ) {
+            setSub(subsection);
+            setFeedback({});
+            setScoreBanner("");
+          }
+        }}
+        onAskChat={(prompt) => onAskChat(prompt, { section: "reading", subsection: sub })}
+      />
       {/* Sub-section Selector + Highlight-to-Ask Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap gap-2">

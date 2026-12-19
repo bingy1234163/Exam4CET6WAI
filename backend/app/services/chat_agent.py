@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from cet6_studio.llm_client import chat_completion, is_llm_configured
@@ -452,6 +452,7 @@ def handle_chat_message(
         ),
     )
     conn.execute("UPDATE users SET pdca_stage = 'ACT' WHERE id = ?", (user_id,))
+    prune_expired_chat_messages(conn, user_id=user_id)
     conn.commit()
 
     return {
@@ -465,21 +466,123 @@ def handle_chat_message(
     }
 
 
+def get_user_retention_days(conn: sqlite3.Connection, user_id: str = "default-user") -> int:
+    row = conn.execute("SELECT chat_retention_days FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row and row["chat_retention_days"]:
+        return max(1, min(365, int(row["chat_retention_days"])))
+    return 30
+
+
+def prune_expired_chat_messages(conn: sqlite3.Connection, user_id: str = "default-user") -> int:
+    """Delete chat messages older than the user's configured retention limit (default 30 days)."""
+    days = get_user_retention_days(conn, user_id)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    cur = conn.execute(
+        "DELETE FROM chat_messages WHERE user_id = ? AND created_at < ?",
+        (user_id, cutoff),
+    )
+    return cur.rowcount or 0
+
+
+def _row_to_chat_msg(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "role": r["role"],
+        "content": r["content"],
+        "context": json.loads(r["context_json"] or "{}"),
+        "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
+        "widgets": json.loads(r["widgets_json"] or "[]"),
+        "audio_clip": json.loads(r["audio_clip_json"] or "{}") or None,
+        "created_at": r["created_at"],
+    }
+
+
+def _group_exchanges(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Group sequential user+assistant messages into titled chat exchanges."""
+    exchanges: List[Dict[str, Any]] = []
+    i = 0
+    while i < len(messages):
+        msg = messages[i]
+        if msg["role"] == "user":
+            pair = [msg]
+            if i + 1 < len(messages) and messages[i + 1]["role"] == "assistant":
+                pair.append(messages[i + 1])
+                i += 2
+            else:
+                i += 1
+            raw_title = " ".join(msg["content"].split())
+            title = raw_title if len(raw_title) <= 68 else raw_title[:65] + "…"
+            exchanges.append(
+                {
+                    "id": msg["id"],
+                    "title": title or "Chat exchange",
+                    "created_at": msg["created_at"],
+                    "active_tab": msg.get("context", {}).get("active_tab", "dashboard"),
+                    "messages": pair,
+                }
+            )
+        else:
+            raw_title = " ".join(msg["content"].split())
+            title = raw_title if len(raw_title) <= 68 else raw_title[:65] + "…"
+            exchanges.append(
+                {
+                    "id": msg["id"],
+                    "title": title or "Coach note",
+                    "created_at": msg["created_at"],
+                    "active_tab": msg.get("context", {}).get("active_tab", "dashboard"),
+                    "messages": [msg],
+                }
+            )
+            i += 1
+    return exchanges
+
+
+def get_chat_history_bundle(
+    conn: sqlite3.Connection,
+    user_id: str = "default-user",
+    active_tab: Optional[str] = None,
+    recent_chats: int = 2,
+) -> Dict[str, Any]:
+    """Return function-area-scoped chat history: last N chats by default + full retained title list."""
+    deleted = prune_expired_chat_messages(conn, user_id=user_id)
+    if deleted:
+        conn.commit()
+
+    retention_days = get_user_retention_days(conn, user_id)
+    if active_tab:
+        rows = conn.execute(
+            """
+            SELECT * FROM chat_messages
+            WHERE user_id = ? AND json_extract(context_json, '$.active_tab') = ?
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (user_id, active_tab),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC, rowid ASC",
+            (user_id,),
+        ).fetchall()
+
+    all_msgs = [_row_to_chat_msg(r) for r in rows]
+    exchanges = _group_exchanges(all_msgs)
+    keep_n = max(1, min(50, int(recent_chats)))
+    recent_exchanges = exchanges[-keep_n:] if exchanges else []
+    recent_messages = [m for ex in recent_exchanges for m in ex["messages"]]
+
+    return {
+        "active_tab": active_tab or "all",
+        "retention_days": retention_days,
+        "total_chats": len(exchanges),
+        "messages": recent_messages,
+        "history_titles": list(reversed(exchanges)),
+    }
+
+
 def get_chat_history(conn: sqlite3.Connection, user_id: str = "default-user", limit: int = 40) -> List[Dict[str, Any]]:
+    prune_expired_chat_messages(conn, user_id=user_id)
     rows = conn.execute(
         "SELECT * FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC LIMIT ?",
         (user_id, limit),
     ).fetchall()
-    return [
-        {
-            "id": r["id"],
-            "role": r["role"],
-            "content": r["content"],
-            "context": json.loads(r["context_json"] or "{}"),
-            "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
-            "widgets": json.loads(r["widgets_json"] or "[]"),
-            "audio_clip": json.loads(r["audio_clip_json"] or "{}") or None,
-            "created_at": r["created_at"],
-        }
-        for r in rows
-    ]
+    return [_row_to_chat_msg(r) for r in rows]

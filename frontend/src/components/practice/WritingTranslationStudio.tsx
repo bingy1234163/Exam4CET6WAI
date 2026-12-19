@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { PenTool, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
+import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
 import { api } from "@/lib/api";
 import type { RubricResult } from "@/lib/types";
 
@@ -13,6 +14,7 @@ interface Props {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   translationData: any;
   initialSub?: string;
+  onAskChat?: (prompt: string) => void;
   onSubmitted: () => void;
 }
 
@@ -21,6 +23,7 @@ export function WritingTranslationStudio({
   writingData,
   translationData,
   initialSub,
+  onAskChat,
   onSubmitted,
 }: Props) {
   const [sub, setSub] = useState<"writing" | "translation">(
@@ -30,6 +33,8 @@ export function WritingTranslationStudio({
   const [translation, setTranslation] = useState("");
   const [result, setResult] = useState<RubricResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pdcaRefresh, setPdcaRefresh] = useState(0);
 
   const wordCount = (sub === "writing" ? essay : translation)
     .trim()
@@ -38,6 +43,7 @@ export function WritingTranslationStudio({
 
   const handleGrade = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       if (sub === "writing") {
         const r = await api.gradeWriting({
@@ -57,7 +63,10 @@ export function WritingTranslationStudio({
         });
         setResult(r);
       }
+      setPdcaRefresh((n) => n + 1);
       onSubmitted();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to grade submission. Please retry.");
     } finally {
       setLoading(false);
     }
@@ -65,6 +74,17 @@ export function WritingTranslationStudio({
 
   return (
     <div className="space-y-5">
+      <AreaPdcaBar
+        area="writing"
+        refreshKey={pdcaRefresh}
+        onFocusSubsection={(subsection) => {
+          if (subsection === "writing" || subsection === "translation") {
+            setSub(subsection);
+            setResult(null);
+          }
+        }}
+        onAskChat={onAskChat}
+      />
       <div className="flex items-center gap-2">
         <button
           onClick={() => {
@@ -121,10 +141,13 @@ export function WritingTranslationStudio({
           className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-indigo-500 focus:outline-none"
         />
 
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-slate-500">
             Word count: <strong>{wordCount}</strong>{" "}
             {sub === "writing" && "(CET-6 target: 150–200 words)"}
+            {wordCount < 5 && (
+              <span className="ml-1.5 text-amber-700 font-medium">· Write at least 5 words to grade</span>
+            )}
           </span>
           <button
             disabled={loading || wordCount < 5}
@@ -135,6 +158,12 @@ export function WritingTranslationStudio({
             {loading ? "Grading..." : "Grade & Generate Rubric Diff"}
           </button>
         </div>
+
+        {errorMsg && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+            <strong>Grading error:</strong> {errorMsg}
+          </div>
+        )}
       </div>
 
       {result && (

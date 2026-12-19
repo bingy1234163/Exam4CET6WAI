@@ -257,6 +257,7 @@ def grade_writing(
     essay_text: str,
     target_band: int = 425,
     user_id: str = "default-user",
+    persist_attempt: bool = True,
 ) -> Dict[str, Any]:
     words = re.findall(r"[A-Za-z']+", essay_text)
     word_count = len(words)
@@ -272,9 +273,9 @@ def grade_writing(
                     {
                         "role": "system",
                         "content": (
-                            "You are a strict CET-6 writing examiner. Return JSON with keys: "
-                            "score_106_5 (float 0-106.5), summary (str), "
-                            "diffs (list of {original, improved, reason}), upgrade_550_sample (str)."
+                            "You are a concise CET-6 writing examiner. Return compact JSON ONLY with keys: "
+                            "score_106_5 (float 0-106.5), summary (str, <=2 sentences), "
+                            "diffs (up to 3 items of {original, improved, reason}), upgrade_550_sample (str, <=120 words)."
                         ),
                     },
                     {
@@ -284,17 +285,21 @@ def grade_writing(
                 ],
                 response_format_json=True,
                 temperature=0.3,
+                max_tokens=2048,
+                timeout=20,
             )
             llm_result = json.loads(raw)
         except Exception:
             llm_result = None
 
     if llm_result and "score_106_5" in llm_result:
+        grading_source = "ai_llm"
         score = round(min(106.5, max(20.0, float(llm_result["score_106_5"]))), 1)
         summary = str(llm_result.get("summary", ""))
         diffs = llm_result.get("diffs", [])
         upgrade_sample = str(llm_result.get("upgrade_550_sample", ""))
     else:
+        grading_source = "rule_based"
         # Deterministic CET-6 rubric scoring
         length_score = 30.0 if 150 <= word_count <= 220 else max(8.0, 30.0 - abs(word_count - 175) * 0.25)
         lex_score = min(28.0, unique_ratio * 42.0)
@@ -345,10 +350,12 @@ def grade_writing(
         )
 
     band_label, band_note = _cet6_band(score)
-    _record_subjective_attempt(conn, user_id, exam_id, "writing", score)
+    if persist_attempt:
+        _record_subjective_attempt(conn, user_id, exam_id, "writing", score)
 
     return {
         "section": "writing",
+        "grading_source": grading_source,
         "score_106_5": score,
         "band": band_label,
         "band_note": band_note,
@@ -367,6 +374,7 @@ def grade_translation(
     reference_english: str = "",
     target_band: int = 425,
     user_id: str = "default-user",
+    persist_attempt: bool = True,
 ) -> Dict[str, Any]:
     words = re.findall(r"[A-Za-z']+", translation_text)
     word_count = len(words)
@@ -399,19 +407,22 @@ def grade_translation(
                     },
                 ],
                 temperature=0.2,
-                max_tokens=900,
-                json_mode=True,
+                max_tokens=2048,
+                response_format_json=True,
+                timeout=20,
             )
             llm_result = json.loads(raw)
         except Exception:
             llm_result = None
 
     if llm_result and "score_106_5" in llm_result:
+        grading_source = "ai_llm"
         score = round(min(106.5, max(20.0, float(llm_result["score_106_5"]))), 1)
         summary = str(llm_result.get("summary", ""))
         diffs = llm_result.get("diffs", [])
         upgrade_sample = str(llm_result.get("upgrade_550_sample", ""))
     else:
+        grading_source = "rule_based"
         base = 48.0 + min(34.0, overlap * 68.0) + min(18.0, word_count * 0.16)
         score = round(min(101.0, max(35.0, base)), 1)
         diffs = [
@@ -433,9 +444,11 @@ def grade_translation(
         upgrade_sample = reference_english[:320] if reference_english else diffs[0]["improved"]
 
     band_label, band_note = _cet6_band(score)
-    _record_subjective_attempt(conn, user_id, exam_id, "translation", score)
+    if persist_attempt:
+        _record_subjective_attempt(conn, user_id, exam_id, "translation", score)
     return {
         "section": "translation",
+        "grading_source": grading_source,
         "score_106_5": score,
         "band": band_label,
         "band_note": band_note,
@@ -486,3 +499,271 @@ def _record_subjective_attempt(
         (total_710, user_id),
     )
     conn.commit()
+
+
+def grade_full_mock_exam(
+    conn: sqlite3.Connection,
+    exam_id: str,
+    mcq_answers: Dict[str, str],
+    essay_text: str = "",
+    translation_text: str = "",
+    duration_sec: int = 7800,
+    mode: str = "timed",
+    user_id: str = "default-user",
+) -> Dict[str, Any]:
+    """Score a full 4-section simulated CET-6 exam and return the 5-part Whole-Exam PDCA report."""
+    from .pdca_roi import (
+        CET6_SECTION_MAX,
+        SUBSECTION_METHODOLOGIES,
+        SUBSECTION_WEIGHTS,
+        compute_section_targets,
+        get_roi_recommendation,
+    )
+    from .planner import generate_and_save_plan
+
+    row = conn.execute("SELECT title, payload_json FROM exams WHERE id = ?", (exam_id,)).fetchone()
+    if not row:
+        raise ValueError(f"Exam '{exam_id}' not found")
+    exam_title = row["title"]
+    exam_payload = json.loads(row["payload_json"])
+    q_index = _extract_exam_questions(exam_payload)
+    sections = exam_payload.get("sections", {})
+
+    prev_attempt = conn.execute(
+        "SELECT total_score_710 FROM attempts WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    previous_total = int(prev_attempt["total_score_710"]) if prev_attempt else 398
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sub_totals: Dict[str, List[int]] = {}
+    error_tags: Dict[str, int] = {}
+    section_correct: Dict[str, int] = {"listening": 0, "reading": 0}
+    section_total: Dict[str, int] = {"listening": 0, "reading": 0}
+    answered_mcq = 0
+    missed_logged = 0
+
+    for qnum, qmeta in q_index.items():
+        sec = qmeta["section"]
+        sub = qmeta["subsection"]
+        section_total[sec] = section_total.get(sec, 0) + 1
+        sub_totals.setdefault(sub, [0, 0])[1] += 1
+
+        chosen = str(mcq_answers.get(qnum, "")).strip().upper()
+        if chosen:
+            answered_mcq += 1
+        is_correct = bool(chosen) and chosen == qmeta["answer"]
+        if is_correct:
+            section_correct[sec] = section_correct.get(sec, 0) + 1
+            sub_totals[sub][0] += 1
+        elif chosen:
+            err_type = _infer_error_type(sub)
+            error_tags[err_type] = error_tags.get(err_type, 0) + 1
+            audio_ref = (
+                {"item_id": qmeta.get("item_id", ""), "title": qmeta.get("item_title", ""), "script": qmeta.get("script", "")}
+                if sec == "listening"
+                else {}
+            )
+            conn.execute(
+                """
+                INSERT INTO mistakes (
+                    id, user_id, exam_id, section, subsection, question_number,
+                    prompt_snippet, user_answer, correct_answer, error_type,
+                    explanation, audio_ref_json, consecutive_correct, mastered, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+                """,
+                (
+                    f"mk-{uuid.uuid4().hex[:8]}",
+                    user_id,
+                    exam_id,
+                    sec,
+                    sub,
+                    int(qnum) if qnum.isdigit() else 0,
+                    qmeta.get("stem", "")[:220],
+                    chosen,
+                    qmeta["answer"],
+                    err_type,
+                    qmeta.get("explanation", ""),
+                    json.dumps(audio_ref),
+                    now_iso,
+                ),
+            )
+            missed_logged += 1
+
+    listening_acc = (section_correct["listening"] / section_total["listening"]) if section_total["listening"] else 0.0
+    reading_acc = (section_correct["reading"] / section_total["reading"]) if section_total["reading"] else 0.0
+    listening_score = round(CET6_SECTION_MAX["listening"] * listening_acc, 1)
+    reading_score = round(CET6_SECTION_MAX["reading"] * reading_acc, 1)
+
+    user_row = conn.execute("SELECT target_score FROM users WHERE id = ?", (user_id,)).fetchone()
+    target_band = int(user_row["target_score"]) if user_row else 425
+
+    if essay_text.strip():
+        writing_rubric = grade_writing(
+            conn=conn,
+            exam_id=exam_id,
+            prompt=sections.get("writing", {}).get("prompt", ""),
+            essay_text=essay_text,
+            target_band=target_band,
+            user_id=user_id,
+            persist_attempt=False,
+        )
+        writing_score = float(writing_rubric["score_106_5"])
+    else:
+        writing_score = 0.0
+        writing_rubric = {
+            "section": "writing",
+            "score_106_5": 0.0,
+            "band": "Not submitted",
+            "band_note": "No essay submitted in this mock run.",
+            "word_count": 0,
+            "summary": "Write 150–200 words to receive rubric scoring and inline diffs.",
+            "diffs": [],
+            "upgrade_550_sample": "",
+        }
+
+    if translation_text.strip():
+        tr_data = sections.get("translation", {})
+        translation_rubric = grade_translation(
+            conn=conn,
+            exam_id=exam_id,
+            source_chinese=tr_data.get("source_chinese", ""),
+            translation_text=translation_text,
+            reference_english=tr_data.get("reference_english", ""),
+            target_band=target_band,
+            user_id=user_id,
+            persist_attempt=False,
+        )
+        translation_score = float(translation_rubric["score_106_5"])
+    else:
+        translation_score = 0.0
+        translation_rubric = {
+            "section": "translation",
+            "score_106_5": 0.0,
+            "band": "Not submitted",
+            "band_note": "No translation submitted in this mock run.",
+            "word_count": 0,
+            "summary": "Translate all Chinese clauses to receive 106.5-scale rubric feedback.",
+            "diffs": [],
+            "upgrade_550_sample": "",
+        }
+
+    subsections_map = {
+        sub: round((corr / tot), 3) if tot else 0.0
+        for sub, (corr, tot) in sub_totals.items()
+    }
+    total_710 = int(round(writing_score + listening_score + reading_score + translation_score))
+    sec_scores = {
+        "writing": writing_score,
+        "listening": listening_score,
+        "reading": reading_score,
+        "translation": translation_score,
+        "subsections": subsections_map,
+        "error_tags": error_tags,
+    }
+
+    attempt_id = f"att-mock-{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        """
+        INSERT INTO attempts (
+            id, user_id, exam_id, mode, section, total_score_710,
+            section_scores_json, duration_sec, answers_json, feedback_json, created_at
+        ) VALUES (?, ?, ?, 'full_mock', 'all', ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            attempt_id,
+            user_id,
+            exam_id,
+            total_710,
+            json.dumps(sec_scores),
+            duration_sec,
+            json.dumps({"mcq_count": answered_mcq, "essay_words": writing_rubric["word_count"], "translation_words": translation_rubric["word_count"], "mode": mode}),
+            json.dumps({"missed_logged": missed_logged}),
+            now_iso,
+        ),
+    )
+    conn.execute(
+        "UPDATE users SET estimated_score = ?, pdca_stage = 'CHECK' WHERE id = ?",
+        (total_710, user_id),
+    )
+    conn.commit()
+
+    # Refresh Study Plan and compute unified 5-part Whole-Exam PDCA Feedback Report
+    generate_and_save_plan(conn, user_id=user_id)
+    roi = get_roi_recommendation(conn, user_id=user_id)
+    milestone = roi["milestone"]
+    sec_targets = compute_section_targets(milestone["next_level_target"])
+
+    section_breakdown = [
+        {
+            "section": sec,
+            "label": {"writing": "Writing", "listening": "Listening", "reading": "Reading", "translation": "Translation"}[sec],
+            "score": round(sec_scores[sec], 1),
+            "max_score": CET6_SECTION_MAX[sec],
+            "target": sec_targets[sec],
+            "gap_to_target": max(0.0, round(sec_targets[sec] - sec_scores[sec], 1)),
+            "accuracy_pct": round((sec_scores[sec] / CET6_SECTION_MAX[sec]) * 100, 1),
+        }
+        for sec in ("writing", "listening", "reading", "translation")
+    ]
+
+    subsection_breakdown = [
+        {
+            "key": key,
+            "label": SUBSECTION_WEIGHTS[key]["label"],
+            "tab": SUBSECTION_WEIGHTS[key]["tab"],
+            "subsection": SUBSECTION_WEIGHTS[key]["subsection"],
+            "weight_pct": int(SUBSECTION_WEIGHTS[key]["weight"] * 100),
+            "correct": sub_totals.get(key, [0, 0])[0] if key in sub_totals else None,
+            "total": sub_totals.get(key, [0, 0])[1] if key in sub_totals else None,
+            "accuracy_pct": (
+                round(subsections_map[key] * 100, 1)
+                if key in subsections_map
+                else round((sec_scores[key] / 106.5) * 100, 1)
+            ),
+        }
+        for key in SUBSECTION_WEIGHTS
+    ]
+
+    top_methodologies = [
+        {
+            "key": r["key"],
+            "label": r["label"],
+            "tab": r["tab"],
+            "subsection": r["subsection"],
+            "expected_gain_pts": r["expected_gain_pts"],
+            "methodology": SUBSECTION_METHODOLOGIES.get(r["key"], {}),
+        }
+        for r in roi["roi_rankings"][:3]
+    ]
+
+    return {
+        "attempt_id": attempt_id,
+        "exam_id": exam_id,
+        "exam_title": exam_title,
+        "mode": mode,
+        "duration_sec": duration_sec,
+        "analysis": {
+            "total_score": total_710,
+            "previous_total": previous_total,
+            "delta_vs_previous": total_710 - previous_total,
+            "answered_mcq": answered_mcq,
+            "total_mcq": len(q_index),
+            "missed_logged": missed_logged,
+            "section_breakdown": section_breakdown,
+            "subsection_breakdown": subsection_breakdown,
+            "error_tags": [
+                {"error_type": k, "count": v}
+                for k, v in sorted(error_tags.items(), key=lambda item: -item[1])
+            ],
+            "writing_rubric": writing_rubric,
+            "translation_rubric": translation_rubric,
+        },
+        "priority": roi["roi_rankings"],
+        "suggested_materials": roi["selected_materials"],
+        "methodologies": top_methodologies,
+        "target": {
+            "milestone": milestone,
+            "section_targets": sec_targets,
+        },
+    }

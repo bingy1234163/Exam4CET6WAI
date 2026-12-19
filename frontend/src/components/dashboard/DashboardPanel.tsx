@@ -1,15 +1,18 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowRight,
   Calendar,
   CheckCircle2,
   Circle,
+  Compass,
+  PlayCircle,
   RefreshCw,
   Sparkles,
   Target,
   TrendingUp,
+  X,
 } from "lucide-react";
 import type { MainTab, PdcaRoiResponse, StudyPlan, UserProfile } from "@/lib/types";
 
@@ -21,7 +24,10 @@ interface Props {
   onToggleTask: (taskId: string, completed: boolean) => void;
   onUpdateGoal: (targetScore: number, examDate: string) => Promise<void>;
   onAskChat: (prompt: string) => void;
+  onOpenDemoAssist: () => void;
 }
+
+const DEMO_BANNER_DISMISSED_KEY = "exam4cet6wai_demo_banner_dismissed_v1";
 
 export function DashboardPanel({
   profile,
@@ -31,11 +37,32 @@ export function DashboardPanel({
   onToggleTask,
   onUpdateGoal,
   onAskChat,
+  onOpenDemoAssist,
 }: Props) {
   const [editingGoal, setEditingGoal] = useState(false);
   const [targetScore, setTargetScore] = useState(profile.target_score);
   const [examDate, setExamDate] = useState(profile.exam_date);
   const [saving, setSaving] = useState(false);
+  const [showDemoBanner, setShowDemoBanner] = useState(true);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(DEMO_BANNER_DISMISSED_KEY) === "1") {
+        setShowDemoBanner(false);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const dismissDemoBanner = () => {
+    setShowDemoBanner(false);
+    try {
+      window.localStorage.setItem(DEMO_BANNER_DISMISSED_KEY, "1");
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const handleSaveGoal = async () => {
     setSaving(true);
@@ -49,6 +76,45 @@ export function DashboardPanel({
 
   return (
     <div className="space-y-6">
+      {/* Dismissible First-Visit Demo & Best Practices Banner */}
+      {showDemoBanner && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+          <div className="flex items-center gap-2.5">
+            <Compass className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              <strong>New here?</strong> Watch the 2-min scenario demos &amp; best practices before
+              practicing — or open <strong>Demo &amp; Assist</strong> inside any tab.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenDemoAssist}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              Open Demo &amp; Assist
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("demo")}
+              className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100/60"
+            >
+              Full Demo Hub
+            </button>
+            <button
+              type="button"
+              onClick={dismissDemoBanner}
+              className="rounded-md p-1 text-emerald-700/70 hover:bg-emerald-100 hover:text-emerald-900"
+              aria-label="Dismiss demo banner"
+              title="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Goal & Milestone Header */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">

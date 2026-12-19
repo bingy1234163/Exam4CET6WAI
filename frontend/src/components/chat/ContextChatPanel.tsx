@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   BookMarked,
   Headphones,
+  History,
   Loader2,
   Mic,
   MicOff,
+  Minimize2,
   Pause,
   Play,
   Repeat,
@@ -20,17 +23,29 @@ import {
 import { CopyButton } from "@/components/common/CopyButton";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
-import type { ChatContextPayload, ChatMessage, ChatWidget } from "@/lib/types";
+import type { ChatContextPayload, ChatExchangeSummary, ChatMessage, ChatWidget } from "@/lib/types";
 
 interface Props {
   context: ChatContextPayload;
   externalPrompt: { id: number; text: string } | null;
   onVocabSaved: () => void;
+  canMinimize?: boolean;
+  onMinimize?: () => void;
 }
 
-export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Props) {
+export function ContextChatPanel({
+  context,
+  externalPrompt,
+  onVocabSaved,
+  canMinimize = false,
+  onMinimize,
+}: Props) {
   const audio = useAudioCoordinator();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyTitles, setHistoryTitles] = useState<ChatExchangeSummary[]>([]);
+  const [retentionDays, setRetentionDays] = useState<number>(30);
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+  const [viewingExchange, setViewingExchange] = useState<ChatExchangeSummary | null>(null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [voiceReply, setVoiceReply] = useState(true);
@@ -41,18 +56,43 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const lastExtIdRef = useRef<number>(0);
 
-  useEffect(() => {
-    api.getChatHistory().then((res) => setMessages(res.messages)).catch(() => {});
+  const loadAreaHistory = useCallback(async (tab: string) => {
+    try {
+      const res = await api.getChatHistory(tab, 2);
+      setMessages(res.messages);
+      setHistoryTitles(res.history_titles || []);
+      setRetentionDays(res.retention_days || 30);
+    } catch {
+      // ignore transient load failure
+    }
   }, []);
 
   useEffect(() => {
+    setShowHistory(false);
+    setViewingExchange(null);
+    void loadAreaHistory(context.active_tab);
+  }, [context.active_tab, loadAreaHistory]);
+
+  const handleRetentionChange = async (days: number) => {
+    setRetentionDays(days);
+    try {
+      await api.updateProfile({ chat_retention_days: days });
+      await loadAreaHistory(context.active_tab);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, viewingExchange]);
 
   const sendPrompt = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
     setSending(true);
+    setShowHistory(false);
+    setViewingExchange(null);
     setInput("");
     const optimistic: ChatMessage = {
       id: `local-${Date.now()}`,
@@ -68,6 +108,7 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
         voice_mode: voiceReply,
       });
       setMessages((prev) => [...prev, reply]);
+      void loadAreaHistory(context.active_tab);
       if (voiceReply && reply.audio_clip?.text) {
         audio.speak(`chat-reply-${reply.id}`, reply.audio_clip.text, {
           rate: reply.audio_clip.speed || 1.0,
@@ -333,12 +374,20 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
     return null;
   };
 
-  const quickChips = [
-    "What is my highest ROI focus?",
-    "Replay listening clip with loop",
-    "Give me a 3-min micro-drill",
-    "Compare my score history",
-  ];
+  const quickChips =
+    context.active_tab === "demo"
+      ? [
+          "How should I plan my first week to reach 425+?",
+          "How do I use Q# Evidence audio in Listening?",
+          "What is my highest ROI focus?",
+          "Give me a 3-min micro-drill",
+        ]
+      : [
+          "What is my highest ROI focus?",
+          "Replay listening clip with loop",
+          "Give me a 3-min micro-drill",
+          "Compare my score history",
+        ];
 
   return (
     <aside className="flex h-full flex-col border-l border-slate-200 bg-white">
@@ -376,16 +425,43 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
               {voiceReply ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             </button>
             <button
+              type="button"
+              onClick={() => setShowHistory((s) => !s)}
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium ${
+                showHistory
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+              title={`Chat history for ${context.active_tab} (last ${retentionDays} days)`}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>{historyTitles.length}</span>
+            </button>
+            <button
               onClick={async () => {
                 audio.stop();
-                await api.clearChat();
+                await api.clearChat(context.active_tab);
                 setMessages([]);
+                setHistoryTitles([]);
+                setViewingExchange(null);
               }}
               className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              title="Clear chat"
+              title={`Clear ${context.active_tab} chat history`}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
+            {onMinimize && (
+              <button
+                type="button"
+                onClick={onMinimize}
+                disabled={!canMinimize}
+                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+                title={canMinimize ? "Minimize AI Coach panel" : "Keep at least one panel open"}
+                aria-label="Minimize AI Coach panel"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -449,17 +525,109 @@ export function ContextChatPanel({ context, externalPrompt, onVocabSaved }: Prop
         )}
       </div>
 
+      {/* Area History Title List + Configurable Retention */}
+      {showHistory && (
+        <div className="border-b border-slate-200 bg-slate-50/90 p-3 space-y-2 max-h-60 overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-slate-700">
+              {context.active_tab} History ({historyTitles.length} chats)
+            </span>
+            <label className="inline-flex items-center gap-1 text-slate-600">
+              <span>Keep:</span>
+              <select
+                value={retentionDays}
+                onChange={(e) => void handleRetentionChange(Number(e.target.value))}
+                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700"
+                title="Older chats beyond this limit are automatically deleted"
+              >
+                <option value={7}>7 days</option>
+                <option value={14}>14 days</option>
+                <option value={30}>1 month (30d)</option>
+                <option value={60}>2 months (60d)</option>
+                <option value={90}>3 months (90d)</option>
+              </select>
+            </label>
+          </div>
+          {historyTitles.length === 0 ? (
+            <p className="text-[11px] text-slate-500">
+              No saved chats for <strong>{context.active_tab}</strong> in the last {retentionDays} days.
+            </p>
+          ) : (
+            <div className="space-y-1">
+              {historyTitles.map((ex, idx) => {
+                const isSelected = viewingExchange?.id === ex.id;
+                const ts = ex.created_at ? new Date(ex.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+                return (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => {
+                      setViewingExchange(ex);
+                      setShowHistory(false);
+                    }}
+                    className={`w-full rounded-lg border px-2.5 py-1.5 text-left transition ${
+                      isSelected
+                        ? "border-indigo-400 bg-indigo-50 text-indigo-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate font-medium">{ex.title}</span>
+                      <span className="shrink-0 text-[10px] text-slate-400">
+                        {idx < 2 ? "Recent · " : ""}
+                        {ts}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="text-[10px] text-slate-400">
+            Default view shows the latest 2 chats. Chats older than {retentionDays} days are deleted automatically.
+          </div>
+        </div>
+      )}
+
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
-        {messages.length === 0 && (
+        {viewingExchange ? (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] text-indigo-800">
+            <span className="truncate">
+              Viewing history: <strong>{viewingExchange.title}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewingExchange(null)}
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 font-semibold text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
+            >
+              <ArrowLeft className="h-3 w-3" /> Latest 2
+            </button>
+          </div>
+        ) : historyTitles.length > 2 ? (
+          <div className="flex items-center justify-between rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-[11px] text-slate-600">
+            <span>Showing last 2 of {historyTitles.length} chats in {context.active_tab}</span>
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              className="font-semibold text-indigo-600 hover:underline"
+            >
+              View History
+            </button>
+          </div>
+        ) : null}
+
+        {(viewingExchange ? viewingExchange.messages : messages).length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600 space-y-2">
             <p className="font-semibold text-slate-800">
-              I automatically see your active Main Panel section, audio clip, and score drill-down.
+              AI Coach for <span className="capitalize">{context.active_tab}</span>
             </p>
-            <p>Use voice input or click a quick action below to drill down or replay audio.</p>
+            <p>
+              Chat history is matched to this function area (showing the last 2 chats by default; {retentionDays}-day history available above).
+            </p>
           </div>
         )}
-        {messages.map((m) => (
+        {(viewingExchange ? viewingExchange.messages : messages).map((m) => (
           <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
             <div
               className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${

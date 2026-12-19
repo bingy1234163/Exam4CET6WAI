@@ -13,6 +13,7 @@ class ProfileUpdate(BaseModel):
     persona_version: Optional[Literal["V1_CRAMMER", "V2_HIGH_SCORE", "V3_FOUNDATION"]] = None
     avg_daily_minutes: Optional[int] = Field(default=None, ge=15, le=240)
     weekday_minutes_map: Optional[Dict[str, int]] = None
+    chat_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class DiagnosticSubmission(BaseModel):
@@ -53,6 +54,15 @@ class TranslationGradeRequest(BaseModel):
     translation_text: str
     reference_english: str = ""
     target_band: int = Field(default=425, ge=425, le=600)
+
+
+class MockExamSubmission(BaseModel):
+    exam_id: str = "cet6-mock-demo-001"
+    mcq_answers: Dict[str, str] = Field(default_factory=dict)
+    essay_text: str = ""
+    translation_text: str = ""
+    duration_sec: int = 7800
+    mode: Literal["timed", "flexible"] = "timed"
 
 
 class MistakeRedrillRequest(BaseModel):

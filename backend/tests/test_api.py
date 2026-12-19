@@ -234,3 +234,124 @@ def test_listening_chat_priority_evidence(client: TestClient):
     focused_line = payload["script_lines"][payload["focus_line_index"]]["text"]
     assert resp["audio_clip"]["text"] == focused_line
 
+
+def test_area_pdca_summary(client):
+    for area in ("listening", "reading", "writing"):
+        res = client.get(f"/api/pdca/area/{area}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["area"] == area
+        assert len(body["pdca_steps"]) == 4
+        assert body["priority_subsection"]["methodology"]["title"]
+        assert len(body["priority_subsection"]["methodology"]["steps"]) >= 2
+
+
+def test_full_mock_exam_pdca_report(client):
+    exam = client.get("/api/exams/cet6-mock-demo-001").json()
+    sections = exam["payload"]["sections"]
+    mcq_answers = {}
+    for sub in ("long_conversations", "passages", "lectures"):
+        for item in sections["listening"].get(sub, []):
+            for q in item.get("questions", []):
+                mcq_answers[str(q["number"])] = q["answer"]
+    # Intentionally miss one reading question so Mistake Book logs it
+    first_rc_q = sections["reading_c_careful"]["passages"][0]["questions"][0]
+    wrong = "B" if first_rc_q["answer"] != "B" else "A"
+    mcq_answers[str(first_rc_q["number"])] = wrong
+
+    res = client.post(
+        "/api/mock/submit",
+        json={
+            "exam_id": "cet6-mock-demo-001",
+            "mcq_answers": mcq_answers,
+            "essay_text": (
+                "Although digital tools streamline university coursework, students must still cultivate "
+                "independent analytical judgment. Moreover, balanced study habits ensure steady progress "
+                "toward long-term academic excellence and critical thinking."
+            ),
+            "translation_text": (
+                "In recent years, Chinese universities have steadily promoted green campus initiatives "
+                "to reduce energy consumption and encourage sustainable student lifestyles."
+            ),
+            "duration_sec": 3600,
+            "mode": "flexible",
+        },
+    )
+    assert res.status_code == 200
+    report = res.json()
+    assert report["analysis"]["total_score"] > 0
+    assert len(report["analysis"]["section_breakdown"]) == 4
+    assert report["analysis"]["missed_logged"] >= 1
+    assert len(report["priority"]) >= 3
+    assert len(report["suggested_materials"]) >= 2
+    assert len(report["methodologies"]) >= 3
+    assert report["methodologies"][0]["methodology"]["title"]
+    assert report["target"]["milestone"]["next_level_target"] > report["analysis"]["total_score"]
+    assert report["target"]["milestone"]["final_target"] >= 425
+
+
+def test_area_scoped_chat_history_and_retention_pruning(client):
+    from datetime import datetime, timedelta, timezone
+    from backend.app.db import get_conn
+
+    headers = {"X-Session-Id": "chat-scope-test"}
+    # Send 3 chats in listening and 1 chat in writing
+    for i in range(1, 4):
+        r = client.post(
+            "/api/chat/message",
+            headers=headers,
+            json={
+                "message": f"Listening question #{i}",
+                "context": {"active_tab": "listening", "section": "listening"},
+                "voice_mode": False,
+            },
+        )
+        assert r.status_code == 200
+
+    rw = client.post(
+        "/api/chat/message",
+        headers=headers,
+        json={
+            "message": "Writing thesis help",
+            "context": {"active_tab": "writing", "section": "writing"},
+            "voice_mode": False,
+        },
+    )
+    assert rw.status_code == 200
+
+    # Listening history defaults to last 2 chats (4 messages) while keeping all 3 titles
+    hl = client.get("/api/chat/history?active_tab=listening", headers=headers).json()
+    assert hl["retention_days"] == 30
+    assert hl["total_chats"] == 3
+    assert len(hl["messages"]) == 4
+    assert len(hl["history_titles"]) == 3
+    assert "Listening question #3" in hl["history_titles"][0]["title"]
+
+    # Writing history is isolated from listening
+    hw = client.get("/api/chat/history?active_tab=writing", headers=headers).json()
+    assert hw["total_chats"] == 1
+    assert all("Listening question #" not in m["content"] for m in hw["messages"])
+
+    # Backdate one listening exchange to 45 days ago and confirm auto-deletion beyond 30-day limit
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE chat_messages SET created_at = ? WHERE user_id = ? AND content = ?",
+            (old_ts, "chat-scope-test", "Listening question #1"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    hl_after = client.get("/api/chat/history?active_tab=listening", headers=headers).json()
+    assert all("Listening question #1" not in ex["title"] for ex in hl_after["history_titles"])
+
+    # Update retention window via profile and confirm persisted
+    prof = client.put("/api/profile", headers=headers, json={"chat_retention_days": 14}).json()
+    assert prof["chat_retention_days"] == 14
+    hl_14 = client.get("/api/chat/history?active_tab=listening", headers=headers).json()
+    assert hl_14["retention_days"] == 14
+
+
+

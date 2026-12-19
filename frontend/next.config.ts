@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  experimental: {
+    proxyTimeout: 60_000,
+  },
   async rewrites() {
     const apiBase = (
       process.env.BACKEND_URL ||

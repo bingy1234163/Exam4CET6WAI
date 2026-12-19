@@ -1,7 +1,10 @@
 import type {
+  AreaPdcaSummary,
   ChatContextPayload,
+  ChatHistoryBundle,
   ChatMessage,
   MistakeItem,
+  MockExamReport,
   PdcaRoiResponse,
   RubricResult,
   ScoreAnalytics,
@@ -50,6 +53,8 @@ export const api = {
     request<UserProfile>("/api/profile", { method: "PUT", body: JSON.stringify(body) }),
 
   getPdcaRoi: () => request<PdcaRoiResponse>("/api/pdca/roi"),
+  getAreaPdca: (area: "listening" | "reading" | "writing") =>
+    request<AreaPdcaSummary>(`/api/pdca/area/${area}`),
   getPlan: () => request<StudyPlan>("/api/plan"),
   regeneratePlan: (body: { target_score?: number; exam_date?: string; avg_daily_minutes?: number }) =>
     request<StudyPlan>("/api/plan/generate", { method: "POST", body: JSON.stringify(body) }),
@@ -98,6 +103,16 @@ export const api = {
       }[];
     }>("/api/practice/submit-mcq", { method: "POST", body: JSON.stringify(body) }),
 
+  submitMockExam: (body: {
+    exam_id: string;
+    mcq_answers: Record<string, string>;
+    essay_text: string;
+    translation_text: string;
+    duration_sec: number;
+    mode: "timed" | "flexible";
+  }) =>
+    request<MockExamReport>("/api/mock/submit", { method: "POST", body: JSON.stringify(body) }),
+
   gradeWriting: (body: { exam_id: string; prompt: string; essay_text: string; target_band: number }) =>
     request<RubricResult>("/api/practice/grade-writing", { method: "POST", body: JSON.stringify(body) }),
 
@@ -138,8 +153,16 @@ export const api = {
       body: JSON.stringify({ rating }),
     }),
 
-  getChatHistory: () => request<{ messages: ChatMessage[] }>("/api/chat/history"),
+  getChatHistory: (activeTab?: string, recentChats = 2) => {
+    const params = new URLSearchParams();
+    if (activeTab) params.set("active_tab", activeTab);
+    params.set("recent_chats", String(recentChats));
+    return request<ChatHistoryBundle>(`/api/chat/history?${params.toString()}`);
+  },
   sendChat: (body: { message: string; context: ChatContextPayload; voice_mode?: boolean }) =>
     request<ChatMessage>("/api/chat/message", { method: "POST", body: JSON.stringify(body) }),
-  clearChat: () => request<{ status: string }>("/api/chat/history", { method: "DELETE" }),
+  clearChat: (activeTab?: string) => {
+    const qs = activeTab ? `?active_tab=${encodeURIComponent(activeTab)}` : "";
+    return request<{ status: string }>(`/api/chat/history${qs}`, { method: "DELETE" });
+  },
 };

@@ -21,6 +21,7 @@ from .models import (
     DiagnosticSubmission,
     McqSubmission,
     MistakeRedrillRequest,
+    MockExamSubmission,
     PlanGenerateRequest,
     ProfileUpdate,
     TaskStatusUpdate,
@@ -31,9 +32,9 @@ from .models import (
     WritingGradeRequest,
 )
 from .services.analytics import get_drilldown, get_score_analytics
-from .services.chat_agent import get_chat_history, handle_chat_message
-from .services.grading import grade_mcq_submission, grade_translation, grade_writing
-from .services.pdca_roi import get_roi_recommendation
+from .services.chat_agent import get_chat_history_bundle, handle_chat_message, prune_expired_chat_messages
+from .services.grading import grade_full_mock_exam, grade_mcq_submission, grade_translation, grade_writing
+from .services.pdca_roi import get_area_pdca, get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
 from .services.tts import infer_dialogue_cast, list_voice_presets, synthesize_audio
 
@@ -104,6 +105,7 @@ def get_profile(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
             "weekday_minutes_map": json.loads(user["weekday_minutes_json"] or "{}"),
             "estimated_score": user["estimated_score"],
             "pdca_stage": user["pdca_stage"],
+            "chat_retention_days": user["chat_retention_days"] if "chat_retention_days" in user.keys() else 30,
         }
     finally:
         conn.close()
@@ -124,15 +126,22 @@ def update_profile(body: ProfileUpdate, user_id: str = Depends(get_user_id)) -> 
             if body.weekday_minutes_map is not None
             else user["weekday_minutes_json"]
         )
+        retention_days = (
+            body.chat_retention_days
+            if body.chat_retention_days is not None
+            else (user["chat_retention_days"] if "chat_retention_days" in user.keys() else 30)
+        )
         conn.execute(
             """
             UPDATE users
             SET name = ?, target_score = ?, exam_date = ?, persona_version = ?,
-                avg_daily_minutes = ?, weekday_minutes_json = ?
+                avg_daily_minutes = ?, weekday_minutes_json = ?, chat_retention_days = ?
             WHERE id = ?
             """,
-            (name, target_score, exam_date, persona, avg_min, wk_map, user_id),
+            (name, target_score, exam_date, persona, avg_min, wk_map, retention_days, user_id),
         )
+        if body.chat_retention_days is not None:
+            prune_expired_chat_messages(conn, user_id=user_id)
         conn.commit()
         generate_and_save_plan(conn, user_id=user_id)
         return get_profile(user_id=user_id)
@@ -167,6 +176,15 @@ def pdca_roi(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
         return get_roi_recommendation(conn, user_id=user_id)
+    finally:
+        conn.close()
+
+
+@app.get("/api/pdca/area/{area}")
+def pdca_area(area: str, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return get_area_pdca(conn, area=area, user_id=user_id)
     finally:
         conn.close()
 
@@ -294,6 +312,26 @@ def api_grade_writing(body: WritingGradeRequest, user_id: str = Depends(get_user
             target_band=body.target_band,
             user_id=user_id,
         )
+    finally:
+        conn.close()
+
+
+@app.post("/api/mock/submit")
+def submit_full_mock(body: MockExamSubmission, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return grade_full_mock_exam(
+            conn=conn,
+            exam_id=body.exam_id,
+            mcq_answers=body.mcq_answers,
+            essay_text=body.essay_text,
+            translation_text=body.translation_text,
+            duration_sec=body.duration_sec,
+            mode=body.mode,
+            user_id=user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
 
@@ -492,10 +530,19 @@ def review_vocab(
 # ---- Context-Aware Chat & Audio ----
 
 @app.get("/api/chat/history")
-def chat_history(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+def chat_history(
+    active_tab: Optional[str] = None,
+    recent_chats: int = 2,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
-        return {"messages": get_chat_history(conn, user_id=user_id)}
+        return get_chat_history_bundle(
+            conn,
+            user_id=user_id,
+            active_tab=active_tab,
+            recent_chats=recent_chats,
+        )
     finally:
         conn.close()
 
@@ -516,10 +563,19 @@ def chat_message(body: ChatMessageRequest, user_id: str = Depends(get_user_id)) 
 
 
 @app.delete("/api/chat/history")
-def clear_chat_history(user_id: str = Depends(get_user_id)) -> Dict[str, str]:
+def clear_chat_history(
+    active_tab: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, str]:
     conn = _user_conn(user_id)
     try:
-        conn.execute("DELETE FROM chat_messages WHERE user_id = ?", (user_id,))
+        if active_tab:
+            conn.execute(
+                "DELETE FROM chat_messages WHERE user_id = ? AND json_extract(context_json, '$.active_tab') = ?",
+                (user_id, active_tab),
+            )
+        else:
+            conn.execute("DELETE FROM chat_messages WHERE user_id = ?", (user_id,))
         conn.commit()
         return {"status": "cleared"}
     finally:

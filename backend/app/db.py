@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
     weekday_minutes_json TEXT NOT NULL DEFAULT '{}',
     estimated_score INTEGER NOT NULL DEFAULT 392,
     pdca_stage TEXT NOT NULL DEFAULT 'PLAN',
+    chat_retention_days INTEGER NOT NULL DEFAULT 30,
     created_at TEXT NOT NULL
 );
 
@@ -135,6 +136,10 @@ def init_db(db_path: Optional[Path] = None) -> None:
     conn = get_conn(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        # Safe additive migration for existing SQLite databases
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "chat_retention_days" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN chat_retention_days INTEGER NOT NULL DEFAULT 30")
         _seed_if_empty(conn)
         conn.commit()
     finally:

@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { Headphones, Loader2, MessageSquare, Pause, Play, Repeat, Square, Users, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
+import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
 import type { ChatContextPayload } from "@/lib/types";
@@ -89,6 +90,7 @@ export function ListeningStudio({
     Record<number, { is_correct: boolean; correct_answer: string; explanation: string }>
   >({});
   const [scoreBanner, setScoreBanner] = useState<string>("");
+  const [pdcaRefresh, setPdcaRefresh] = useState(0);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const items: any[] = listeningData?.[sub] || [];
@@ -145,11 +147,26 @@ export function ListeningStudio({
     setScoreBanner(
       `Scored ${res.correct_count}/${res.total_graded} (${res.accuracy_pct}%) · Updated Estimated Score: ${res.estimated_total_710}`
     );
+    setPdcaRefresh((n) => n + 1);
     onSubmitted();
   };
 
   return (
     <div className="space-y-5">
+      <AreaPdcaBar
+        area="listening"
+        refreshKey={pdcaRefresh}
+        onFocusSubsection={(subsection) => {
+          if (subsection === "lectures" || subsection === "long_conversations" || subsection === "passages") {
+            setSub(subsection);
+            setItemIdx(0);
+            setFeedback({});
+            setScoreBanner("");
+            audio.stop();
+          }
+        }}
+        onAskChat={(prompt) => onAskChat(prompt, { section: "listening", subsection: sub })}
+      />
       {/* Subsection & Mode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
