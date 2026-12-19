@@ -12,8 +12,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends espeak-ng \
     && rm -rf /var/lib/apt/lists/*
 
+ARG PIP_INDEX_URL=https://pypi.org/simple
 COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+RUN pip install --no-cache-dir -i ${PIP_INDEX_URL} -r /app/backend/requirements.txt
 
 COPY backend /app/backend
 COPY cet6_studio /app/cet6_studio
