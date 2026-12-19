@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -117,11 +118,16 @@ def get_db_path() -> Path:
     return DEFAULT_DB_PATH
 
 
+_SEED_LOCK = threading.Lock()
+
+
 def get_conn(db_path: Optional[Path] = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     return conn
 
 
@@ -169,6 +175,15 @@ def ensure_user_seeded(conn: sqlite3.Connection, user_id: str) -> None:
     user = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
     if user:
         return
+
+    with _SEED_LOCK:
+        user = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user:
+            return
+        _seed_user_locked(conn, user_id)
+
+
+def _seed_user_locked(conn: sqlite3.Connection, user_id: str) -> None:
 
     exam_row = conn.execute("SELECT id FROM exams LIMIT 1").fetchone()
     exam_id = exam_row["id"] if exam_row else "cet6-mock-demo-001"
