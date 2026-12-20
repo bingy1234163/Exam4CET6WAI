@@ -4,8 +4,9 @@ import React, { useState } from "react";
 import { BookOpen, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
-import type { ChatContextPayload } from "@/lib/types";
+import type { ChatContextPayload, SimilarPracticeResponse } from "@/lib/types";
 
 interface Props {
   examId: string;
@@ -36,6 +37,7 @@ export function ReadingTrainer({
   const [scoreBanner, setScoreBanner] = useState("");
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
   const [highlighted, setHighlighted] = useState("");
+  const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
 
   const captureSelection = () => {
     if (typeof window === "undefined") return;
@@ -50,7 +52,7 @@ export function ReadingTrainer({
     }
     if (Object.keys(subset).length === 0) return;
     const res = await api.submitMcq({
-      exam_id: examId,
+      exam_id: similarItem ? similarItem.exam_id : examId,
       section: "reading",
       subsection: sub,
       answers: subset,
@@ -67,9 +69,18 @@ export function ReadingTrainer({
   };
 
   const carefulPassages = sections?.reading_c_careful?.passages || [];
-  const activeCareful = carefulPassages[passageIdx] || carefulPassages[0];
-  const readingB = sections?.reading_b_matching;
-  const readingA = sections?.reading_a_banked_cloze;
+  const activeCareful =
+    similarItem && sub === "reading_c_careful"
+      ? similarItem.payload
+      : carefulPassages[passageIdx] || carefulPassages[0];
+  const readingB =
+    similarItem && sub === "reading_b_matching"
+      ? similarItem.payload
+      : sections?.reading_b_matching;
+  const readingA =
+    similarItem && sub === "reading_a_banked_cloze"
+      ? similarItem.payload
+      : sections?.reading_a_banked_cloze;
 
   return (
     <div className="space-y-5">
@@ -83,11 +94,30 @@ export function ReadingTrainer({
             subsection === "reading_a_banked_cloze"
           ) {
             setSub(subsection);
+            setSimilarItem(null);
             setFeedback({});
             setScoreBanner("");
           }
         }}
         onAskChat={(prompt) => onAskChat(prompt, { section: "reading", subsection: sub })}
+      />
+      <PracticeSimilarBar
+        section="reading"
+        subsection={sub}
+        activeSimilar={similarItem}
+        highlightPrompt={Boolean(scoreBanner)}
+        onLoaded={(item) => {
+          setSimilarItem(item);
+          setAnswers({});
+          setFeedback({});
+          setScoreBanner("");
+        }}
+        onResetToMain={() => {
+          setSimilarItem(null);
+          setAnswers({});
+          setFeedback({});
+          setScoreBanner("");
+        }}
       />
       {/* Sub-section Selector + Highlight-to-Ask Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -103,6 +133,7 @@ export function ReadingTrainer({
               key={key}
               onClick={() => {
                 setSub(key);
+                setSimilarItem(null);
                 setFeedback({});
                 setScoreBanner("");
               }}

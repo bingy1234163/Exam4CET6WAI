@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookMarked, CheckCircle2, MessageSquare, RotateCcw } from "lucide-react";
+import { BookMarked, CheckCircle2, MessageSquare, RotateCcw, Shuffle } from "lucide-react";
 import { api } from "@/lib/api";
 import type { MistakeItem, VocabCard } from "@/lib/types";
 
@@ -10,9 +10,10 @@ interface Props {
   vocab: VocabCard[];
   onRefresh: () => void;
   onAskChat: (prompt: string, extra?: { section?: string; question_number?: number }) => void;
+  onPracticeSimilar?: (section: string, subsection: string) => void;
 }
 
-export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat }: Props) {
+export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat, onPracticeSimilar }: Props) {
   const [subTab, setSubTab] = useState<"mistakes" | "vocab">("mistakes");
   const [redrillAnswer, setRedrillAnswer] = useState<Record<string, string>>({});
   const [redrillFeedback, setRedrillFeedback] = useState<Record<string, string>>({});
@@ -91,17 +92,27 @@ export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat }: Pro
                     </span>
                   )}
                 </div>
-                <button
-                  onClick={() =>
-                    onAskChat(`Explain why I missed Q${m.question_number} (${m.error_type}) and replay evidence`, {
-                      section: m.section,
-                      question_number: m.question_number,
-                    })
-                  }
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" /> Explain in Chat
-                </button>
+                <div className="flex items-center gap-3">
+                  {onPracticeSimilar && (
+                    <button
+                      onClick={() => onPracticeSimilar(m.section, m.subsection)}
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Shuffle className="h-3 w-3" /> Practice Similar
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      onAskChat(`Explain why I missed Q${m.question_number} (${m.error_type}) and replay evidence`, {
+                        section: m.section,
+                        question_number: m.question_number,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" /> Explain in Chat
+                  </button>
+                </div>
               </div>
               <p className="mt-2 text-sm text-slate-800">{m.prompt_snippet}</p>
               {!m.mastered && (

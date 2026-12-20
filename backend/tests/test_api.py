@@ -354,4 +354,79 @@ def test_area_scoped_chat_history_and_retention_pruning(client):
     assert hl_14["retention_days"] == 14
 
 
+def test_practice_similar_pool_and_grading(client: TestClient):
+    headers = {"X-Session-Id": "similar-pool-test"}
+
+    # 1. Request unseen listening lectures and verify no repeat until pool cycles
+    seen = []
+    for mode in ("same", "step_up", "target_error"):
+        r = client.post(
+            "/api/practice/similar",
+            headers=headers,
+            json={
+                "section": "listening",
+                "subsection": "listening.lectures",
+                "difficulty_mode": mode,
+                "current_item_id": seen[-1] if seen else None,
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["exam_id"].startswith("pool:")
+        assert body["item_id"] not in seen
+        seen.append(body["item_id"])
+
+    # 4th call cycles cleanly without repeating current item
+    r4 = client.post(
+        "/api/practice/similar",
+        headers=headers,
+        json={
+            "section": "listening",
+            "subsection": "listening.lectures",
+            "difficulty_mode": "same",
+            "current_item_id": seen[-1],
+        },
+    )
+    assert r4.status_code == 200
+    assert r4.json()["pool_cycled"] is True
+    assert r4.json()["item_id"] != seen[-1]
+
+    # 2. Submit MCQ answers for a pool item and verify grading works
+    first_item = r4.json()
+    qs = first_item["payload"]["questions"]
+    answers = {str(q["number"]): q["answer"] for q in qs}
+    grade = client.post(
+        "/api/practice/submit-mcq",
+        headers=headers,
+        json={
+            "exam_id": first_item["exam_id"],
+            "section": "listening",
+            "subsection": "listening.lectures",
+            "answers": answers,
+            "duration_sec": 120,
+        },
+    )
+    assert grade.status_code == 200
+    gbody = grade.json()
+    assert gbody["total_graded"] == len(qs)
+    assert gbody["correct_count"] == len(qs)
+
+    # 3. Verify Reading, Writing, and Translation pool items also resolve
+    for sec, sub in [
+        ("reading", "reading_c_careful"),
+        ("reading", "reading_b_matching"),
+        ("reading", "reading_a_banked_cloze"),
+        ("writing", "writing"),
+        ("translation", "translation"),
+    ]:
+        res = client.post(
+            "/api/practice/similar",
+            headers=headers,
+            json={"section": sec, "subsection": sub, "difficulty_mode": "same"},
+        )
+        assert res.status_code == 200
+        assert res.json()["payload"]
+
+
+
 

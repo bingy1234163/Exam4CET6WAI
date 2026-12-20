@@ -4,8 +4,9 @@ import React, { useState } from "react";
 import { PenTool, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
-import type { RubricResult } from "@/lib/types";
+import type { RubricResult, SimilarPracticeResponse } from "@/lib/types";
 
 interface Props {
   examId: string;
@@ -35,6 +36,18 @@ export function WritingTranslationStudio({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
+  const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
+
+  const activePrompt =
+    similarItem && sub === "writing" ? similarItem.payload?.prompt || "" : writingData?.prompt || "";
+  const activeChinese =
+    similarItem && sub === "translation"
+      ? similarItem.payload?.source_chinese || ""
+      : translationData?.source_chinese || "";
+  const activeRefEnglish =
+    similarItem && sub === "translation"
+      ? similarItem.payload?.reference_english || ""
+      : translationData?.reference_english || "";
 
   const wordCount = (sub === "writing" ? essay : translation)
     .trim()
@@ -44,21 +57,22 @@ export function WritingTranslationStudio({
   const handleGrade = async () => {
     setLoading(true);
     setErrorMsg(null);
+    const activeExamId = similarItem ? similarItem.exam_id : examId;
     try {
       if (sub === "writing") {
         const r = await api.gradeWriting({
-          exam_id: examId,
-          prompt: writingData?.prompt || "",
+          exam_id: activeExamId,
+          prompt: activePrompt,
           essay_text: essay,
           target_band: 500,
         });
         setResult(r);
       } else {
         const r = await api.gradeTranslation({
-          exam_id: examId,
-          source_chinese: translationData?.source_chinese || "",
+          exam_id: activeExamId,
+          source_chinese: activeChinese,
           translation_text: translation,
-          reference_english: translationData?.reference_english || "",
+          reference_english: activeRefEnglish,
           target_band: 500,
         });
         setResult(r);
@@ -80,15 +94,35 @@ export function WritingTranslationStudio({
         onFocusSubsection={(subsection) => {
           if (subsection === "writing" || subsection === "translation") {
             setSub(subsection);
+            setSimilarItem(null);
             setResult(null);
           }
         }}
         onAskChat={onAskChat}
       />
+      <PracticeSimilarBar
+        section={sub}
+        subsection={sub}
+        activeSimilar={similarItem}
+        highlightPrompt={Boolean(result)}
+        onLoaded={(item) => {
+          setSimilarItem(item);
+          setResult(null);
+          setErrorMsg(null);
+          if (sub === "writing") setEssay("");
+          else setTranslation("");
+        }}
+        onResetToMain={() => {
+          setSimilarItem(null);
+          setResult(null);
+          setErrorMsg(null);
+        }}
+      />
       <div className="flex items-center gap-2">
         <button
           onClick={() => {
             setSub("writing");
+            setSimilarItem(null);
             setResult(null);
           }}
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
@@ -102,6 +136,7 @@ export function WritingTranslationStudio({
         <button
           onClick={() => {
             setSub("translation");
+            setSimilarItem(null);
             setResult(null);
           }}
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
@@ -122,11 +157,11 @@ export function WritingTranslationStudio({
               {sub === "writing" ? "CET-6 Writing Prompt (150–200 words)" : "Chinese Source Passage"}
             </div>
             <CopyButton
-              text={(sub === "writing" ? writingData?.prompt : translationData?.source_chinese) || ""}
+              text={sub === "writing" ? activePrompt : activeChinese}
               label="Copy Prompt"
             />
           </div>
-          {sub === "writing" ? writingData?.prompt : translationData?.source_chinese}
+          {sub === "writing" ? activePrompt : activeChinese}
         </div>
 
         <textarea

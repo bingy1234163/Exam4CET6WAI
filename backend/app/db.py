@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     audio_clip_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS seen_practice_items (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    subsection TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    UNIQUE(user_id, item_id)
+);
 """
 
 

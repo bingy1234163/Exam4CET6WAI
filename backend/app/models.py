@@ -65,6 +65,14 @@ class MockExamSubmission(BaseModel):
     mode: Literal["timed", "flexible"] = "timed"
 
 
+class SimilarPracticeRequest(BaseModel):
+    section: Literal["listening", "reading", "writing", "translation"]
+    subsection: str = ""
+    difficulty_mode: Literal["same", "step_up", "target_error"] = "same"
+    current_item_id: Optional[str] = None
+    exclude_ids: List[str] = Field(default_factory=list)
+
+
 class MistakeRedrillRequest(BaseModel):
     selected_answer: str
 

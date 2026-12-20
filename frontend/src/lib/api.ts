@@ -8,6 +8,8 @@ import type {
   PdcaRoiResponse,
   RubricResult,
   ScoreAnalytics,
+  SimilarDifficultyMode,
+  SimilarPracticeResponse,
   StudyPlan,
   UserProfile,
   VocabCard,
@@ -80,6 +82,18 @@ export const api = {
     request<{ exams: { id: string; title: string; source: string; quality_score: number }[] }>("/api/exams"),
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getExam: (examId: string) => request<{ id: string; title: string; quality_score: number; payload: any }>(`/api/exams/${examId}`),
+
+  getSimilarPractice: (body: {
+    section: "listening" | "reading" | "writing" | "translation";
+    subsection: string;
+    difficulty_mode?: SimilarDifficultyMode;
+    current_item_id?: string | null;
+    exclude_ids?: string[];
+  }) =>
+    request<SimilarPracticeResponse>("/api/practice/similar", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   submitMcq: (body: {
     exam_id: string;

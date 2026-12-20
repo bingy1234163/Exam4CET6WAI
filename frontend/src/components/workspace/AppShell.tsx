@@ -505,6 +505,18 @@ export function AppShell() {
           vocab={vocab}
           onRefresh={() => void loadAll()}
           onAskChat={(prompt, extra) => triggerChat(prompt, extra)}
+          onPracticeSimilar={(section, subsection) => {
+            const tab: MainTab =
+              section === "listening"
+                ? "listening"
+                : section === "reading"
+                ? "reading"
+                : "writing";
+            const cleanedSub = subsection.startsWith("listening.")
+              ? subsection.slice("listening.".length)
+              : subsection;
+            handleNavigate(tab, cleanedSub);
+          }}
         />
       )}
 

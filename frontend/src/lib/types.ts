@@ -298,3 +298,21 @@ export interface RubricResult {
   diffs: { original: string; improved: string; reason: string }[];
   upgrade_550_sample: string;
 }
+
+export type SimilarDifficultyMode = "same" | "step_up" | "target_error";
+
+export interface SimilarPracticeResponse {
+  item_id: string;
+  exam_id: string;
+  section: "listening" | "reading" | "writing" | "translation";
+  subsection: string;
+  title: string;
+  difficulty: number;
+  error_tags: string[];
+  match_reason: string;
+  pool_size: number;
+  unseen_remaining: number;
+  pool_cycled: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: any;
+}

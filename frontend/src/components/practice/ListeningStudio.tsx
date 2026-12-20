@@ -4,9 +4,10 @@ import React, { useMemo, useState } from "react";
 import { Headphones, Loader2, MessageSquare, Pause, Play, Repeat, Square, Users, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
-import type { ChatContextPayload } from "@/lib/types";
+import type { ChatContextPayload, SimilarPracticeResponse } from "@/lib/types";
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -91,10 +92,11 @@ export function ListeningStudio({
   >({});
   const [scoreBanner, setScoreBanner] = useState<string>("");
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
+  const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const items: any[] = listeningData?.[sub] || [];
-  const activeItem = items[itemIdx] || items[0];
+  const activeItem = similarItem ? similarItem.payload : items[itemIdx] || items[0];
 
   const scriptLines = useMemo(() => {
     const raw: string = activeItem?.script || "";
@@ -133,7 +135,7 @@ export function ListeningStudio({
     }
     if (Object.keys(itemAnswers).length === 0) return;
     const res = await api.submitMcq({
-      exam_id: examId,
+      exam_id: similarItem ? similarItem.exam_id : examId,
       section: "listening",
       subsection: `listening.${sub}`,
       answers: itemAnswers,
@@ -160,12 +162,33 @@ export function ListeningStudio({
           if (subsection === "lectures" || subsection === "long_conversations" || subsection === "passages") {
             setSub(subsection);
             setItemIdx(0);
+            setSimilarItem(null);
             setFeedback({});
             setScoreBanner("");
             audio.stop();
           }
         }}
         onAskChat={(prompt) => onAskChat(prompt, { section: "listening", subsection: sub })}
+      />
+      <PracticeSimilarBar
+        section="listening"
+        subsection={`listening.${sub}`}
+        activeSimilar={similarItem}
+        highlightPrompt={Boolean(scoreBanner)}
+        onLoaded={(item) => {
+          setSimilarItem(item);
+          setAnswers({});
+          setFeedback({});
+          setScoreBanner("");
+          audio.stop();
+        }}
+        onResetToMain={() => {
+          setSimilarItem(null);
+          setAnswers({});
+          setFeedback({});
+          setScoreBanner("");
+          audio.stop();
+        }}
       />
       {/* Subsection & Mode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -182,6 +205,7 @@ export function ListeningStudio({
               onClick={() => {
                 setSub(key);
                 setItemIdx(0);
+                setSimilarItem(null);
                 setFeedback({});
                 setScoreBanner("");
                 audio.stop();

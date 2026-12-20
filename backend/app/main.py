@@ -24,6 +24,7 @@ from .models import (
     MockExamSubmission,
     PlanGenerateRequest,
     ProfileUpdate,
+    SimilarPracticeRequest,
     TaskStatusUpdate,
     TranslationGradeRequest,
     TtsRequest,
@@ -36,6 +37,7 @@ from .services.chat_agent import get_chat_history_bundle, handle_chat_message, p
 from .services.grading import grade_full_mock_exam, grade_mcq_submission, grade_translation, grade_writing
 from .services.pdca_roi import get_area_pdca, get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
+from .services.practice_pool import select_similar_practice_item
 from .services.tts import infer_dialogue_cast, list_voice_presets, synthesize_audio
 
 
@@ -277,6 +279,25 @@ def get_exam(exam_id: str) -> Dict[str, Any]:
             "quality_score": row["quality_score"],
             "payload": json.loads(row["payload_json"]),
         }
+    finally:
+        conn.close()
+
+
+@app.post("/api/practice/similar")
+def similar_practice(body: SimilarPracticeRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return select_similar_practice_item(
+            conn=conn,
+            user_id=user_id,
+            section=body.section,
+            subsection=body.subsection,
+            difficulty_mode=body.difficulty_mode,
+            current_item_id=body.current_item_id,
+            exclude_ids=body.exclude_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
 

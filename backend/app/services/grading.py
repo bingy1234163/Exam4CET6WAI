@@ -108,11 +108,18 @@ def grade_mcq_submission(
     user_id: str = "default-user",
     mode: str = "section_drill",
 ) -> Dict[str, Any]:
-    row = conn.execute("SELECT payload_json FROM exams WHERE id = ?", (exam_id,)).fetchone()
-    if not row:
-        raise ValueError(f"Exam '{exam_id}' not found")
-    exam_payload = json.loads(row["payload_json"])
-    q_index = _extract_exam_questions(exam_payload)
+    if exam_id.startswith("pool:"):
+        from .practice_pool import get_pool_item_questions
+
+        q_index = get_pool_item_questions(exam_id[5:])
+        if not q_index:
+            raise ValueError(f"Practice pool item '{exam_id}' not found")
+    else:
+        row = conn.execute("SELECT payload_json FROM exams WHERE id = ?", (exam_id,)).fetchone()
+        if not row:
+            raise ValueError(f"Exam '{exam_id}' not found")
+        exam_payload = json.loads(row["payload_json"])
+        q_index = _extract_exam_questions(exam_payload)
 
     correct_count = 0
     total_graded = 0
