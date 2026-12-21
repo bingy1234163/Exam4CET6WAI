@@ -110,25 +110,26 @@ def generate_and_save_plan(
     ]
 
     # Target-date milestone roadmap
+    eff_final = max(eff_target, milestone["next_level_target"])
     roadmap = [
         {
             "phase": "Foundation",
             "window": f"Days 1–{max(1, int(days_remaining * 0.35))}",
-            "target_score": min(eff_target, max(410, milestone["current_score"] + 15)),
+            "target_score": min(eff_final, max(410, milestone["current_score"] + 15)),
             "focus": "High-weight Listening Lectures + Careful Reading core habits",
             "active": phase == "Foundation",
         },
         {
             "phase": "Intensive",
             "window": f"Days {max(2, int(days_remaining * 0.35) + 1)}–{max(3, int(days_remaining * 0.8))}",
-            "target_score": min(eff_target, max(425, milestone["next_level_target"])),
+            "target_score": min(eff_final, max(425, milestone["next_level_target"])),
             "focus": "PDCA error elimination + Writing/Translation rubric rewrites",
             "active": phase == "Intensive",
         },
         {
             "phase": "Sprint",
             "window": f"Final {max(1, days_remaining - int(days_remaining * 0.8))} days",
-            "target_score": eff_target,
+            "target_score": eff_final,
             "focus": "Timed pacing drills, Mistake Book clearance & template lock-in",
             "active": phase == "Sprint",
         },

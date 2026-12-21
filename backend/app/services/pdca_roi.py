@@ -132,18 +132,30 @@ def compute_section_targets(target_total: int) -> Dict[str, float]:
         "translation": round(CET6_SECTION_MAX["translation"] * ratio, 1),
     }
 
-MILESTONE_LADDER = [380, 425, 460, 500, 550, 600]
+MILESTONE_LADDER = [380, 425, 460, 500, 550, 600, 650, 700]
 
 
 def compute_next_level_target(current_score: int, final_target: int) -> Dict[str, Any]:
-    """Decompose final goal into an achievable staged next-level target."""
-    next_target = final_target
-    for m in MILESTONE_LADDER:
-        if m > current_score and m <= final_target:
-            next_target = m
-            break
-    if current_score >= final_target:
-        next_target = min(710, final_target + 25)
+    """Decompose final goal into an achievable staged next-level target.
+
+    Always steps upward above current_score (even when current_score has already
+    surpassed final_target) so high scorers advance to the next milestone tier.
+    """
+    goal_reached = current_score >= final_target
+    effective_final = final_target
+    if goal_reached:
+        next_target = min(710, current_score + 25)
+        for m in MILESTONE_LADDER:
+            if m > current_score:
+                next_target = m
+                break
+        effective_final = max(final_target, next_target)
+    else:
+        next_target = final_target
+        for m in MILESTONE_LADDER:
+            if m > current_score and m <= final_target:
+                next_target = m
+                break
     prev_floor = max(300, current_score - 30)
     for m in reversed(MILESTONE_LADDER):
         if m <= current_score:
@@ -154,7 +166,9 @@ def compute_next_level_target(current_score: int, final_target: int) -> Dict[str
     return {
         "current_score": current_score,
         "next_level_target": next_target,
-        "final_target": final_target,
+        "final_target": effective_final,
+        "original_goal": final_target,
+        "goal_reached": goal_reached,
         "score_gap": max(0, next_target - current_score),
         "progress_pct": progress_pct,
     }

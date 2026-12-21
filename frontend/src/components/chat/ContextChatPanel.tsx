@@ -53,15 +53,22 @@ export function ContextChatPanel({
   const [drillSelections, setDrillSelections] = useState<Record<string, string>>({});
   const [savedWords, setSavedWords] = useState<Record<string, boolean>>({});
   const [clipFocusOverride, setClipFocusOverride] = useState<Record<string, number>>({});
+  const [quota, setQuota] = useState<{
+    is_pro: boolean;
+    unlimited: boolean;
+    remaining_seconds: number | null;
+    exceeded: boolean;
+  } | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const lastExtIdRef = useRef<number>(0);
 
   const loadAreaHistory = useCallback(async (tab: string) => {
     try {
-      const res = await api.getChatHistory(tab, 2);
+      const [res, q] = await Promise.all([api.getChatHistory(tab, 2), api.getChatQuota()]);
       setMessages(res.messages);
       setHistoryTitles(res.history_titles || []);
       setRetentionDays(res.retention_days || 30);
+      setQuota(q);
     } catch {
       // ignore transient load failure
     }
@@ -114,6 +121,18 @@ export function ContextChatPanel({
           rate: reply.audio_clip.speed || 1.0,
         });
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to send message.";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "assistant",
+          content: msg,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      void loadAreaHistory(context.active_tab);
     } finally {
       setSending(false);
     }
@@ -412,6 +431,28 @@ export function ContextChatPanel({
                 </option>
               ))}
             </select>
+            {quota && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  quota.unlimited
+                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                    : quota.exceeded
+                      ? "bg-rose-100 text-rose-700 border border-rose-200"
+                      : "bg-amber-50 text-amber-800 border border-amber-200"
+                }`}
+                title={
+                  quota.unlimited
+                    ? "Pro Plan — Unlimited AI Coach"
+                    : "Free Plan — 15 min/day AI Coach limit"
+                }
+              >
+                {quota.unlimited
+                  ? "Pro · Unlimited"
+                  : quota.exceeded
+                    ? "0m left (Upgrade)"
+                    : `Free · ${Math.ceil((quota.remaining_seconds || 0) / 60)}m/15m`}
+              </span>
+            )}
             <button
               onClick={() => {
                 if (voiceReply) audio.stop();

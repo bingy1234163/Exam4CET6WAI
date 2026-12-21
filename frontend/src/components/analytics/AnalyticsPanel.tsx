@@ -1,20 +1,47 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, BarChart3, Clock, MessageSquare, TrendingUp } from "lucide-react";
+import { AlertTriangle, BarChart3, Clock, Loader2, MessageSquare, TrendingUp, X } from "lucide-react";
+import { WholeExamFeedbackReport } from "@/components/pdca/WholeExamFeedbackReport";
 import { api } from "@/lib/api";
-import type { MistakeItem, ScoreAnalytics } from "@/lib/types";
+import type { AttemptDetail, MainTab, MistakeItem, ScoreAnalytics } from "@/lib/types";
 
 interface Props {
   analytics: ScoreAnalytics;
   onDrillToChat: (prompt: string, slice: Record<string, unknown>) => void;
+  onNavigate?: (tab: MainTab, subsection?: string) => void;
 }
 
-export function AnalyticsPanel({ analytics, onDrillToChat }: Props) {
+export function AnalyticsPanel({ analytics, onDrillToChat, onNavigate }: Props) {
   const [drillFilter, setDrillFilter] = useState<{ section?: string; error_type?: string } | null>(null);
   const [drillItems, setDrillItems] = useState<MistakeItem[]>([]);
   const [suggestedPrompt, setSuggestedPrompt] = useState<string>("");
   const [loadingDrill, setLoadingDrill] = useState(false);
+
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
+  const [attemptDetail, setAttemptDetail] = useState<AttemptDetail | null>(null);
+  const [loadingAttempt, setLoadingAttempt] = useState(false);
+  const [attemptErr, setAttemptErr] = useState<string | null>(null);
+
+  const openAttemptDetail = async (attemptId: string) => {
+    if (selectedAttemptId === attemptId && attemptDetail) {
+      setSelectedAttemptId(null);
+      setAttemptDetail(null);
+      return;
+    }
+    setSelectedAttemptId(attemptId);
+    setLoadingAttempt(true);
+    setAttemptErr(null);
+    try {
+      const detail = await api.getAttemptDetail(attemptId);
+      setAttemptDetail(detail);
+    } catch (e) {
+      setAttemptErr(e instanceof Error ? e.message : "Could not load attempt details.");
+      setAttemptDetail(null);
+    } finally {
+      setLoadingAttempt(false);
+    }
+  };
 
   const runDrilldown = async (filter: { section?: string; error_type?: string }) => {
     setDrillFilter(filter);
@@ -73,25 +100,150 @@ export function AnalyticsPanel({ analytics, onDrillToChat }: Props) {
             <TrendingUp className="h-4 w-4 text-indigo-600" />
             Score History Timeline (710 Scale)
           </h2>
-          <span className="text-xs text-slate-500">Click any section below to drill down</span>
+          <span className="text-xs text-slate-500">Click any bar (including Sim Exam) to drill down</span>
         </div>
         <div className="flex items-end gap-4 h-44 pt-4 border-b border-slate-200">
           {timeline.map((pt) => {
             const pct = Math.max(15, Math.round((pt.total_score / maxTimeline) * 100));
+            const isMock = pt.mode === "full_mock";
+            const isSelected = selectedAttemptId === pt.attempt_id;
             return (
-              <div key={pt.attempt_id} className="flex-1 flex flex-col items-center gap-1.5">
-                <span className="text-xs font-bold text-indigo-700">{pt.total_score}</span>
+              <button
+                key={pt.attempt_id}
+                type="button"
+                onClick={() => void openAttemptDetail(pt.attempt_id)}
+                className={`flex-1 flex flex-col items-center gap-1.5 rounded-lg p-1 transition ${
+                  isSelected ? "bg-indigo-50 ring-2 ring-indigo-500" : "hover:bg-slate-50"
+                }`}
+                title={`Click to drill down · ${pt.date} (${pt.mode}): ${pt.total_score}/710`}
+              >
+                <span className={`text-xs font-bold ${isMock ? "text-emerald-700" : "text-indigo-700"}`}>
+                  {pt.total_score}
+                </span>
                 <div
-                  className="w-full max-w-[64px] rounded-t-md bg-indigo-500 hover:bg-indigo-600 transition-colors"
+                  className={`w-full max-w-[64px] rounded-t-md transition-colors ${
+                    isMock
+                      ? "bg-emerald-500 hover:bg-emerald-600"
+                      : "bg-indigo-500 hover:bg-indigo-600"
+                  }`}
                   style={{ height: `${pct}%` }}
-                  title={`${pt.date} (${pt.mode}): ${pt.total_score}`}
                 />
                 <span className="text-[11px] text-slate-500">{pt.date.slice(5)}</span>
-                <span className="text-[10px] uppercase text-slate-400">{pt.mode.replace("_", " ")}</span>
-              </div>
+                <span
+                  className={`text-[10px] uppercase font-semibold ${
+                    isMock ? "text-emerald-700" : "text-slate-400"
+                  }`}
+                >
+                  {isMock ? "Sim Exam" : pt.mode.replace("_", " ")}
+                </span>
+              </button>
             );
           })}
         </div>
+
+        {/* Attempt / Simulated Exam Drilldown Drawer */}
+        {selectedAttemptId && (
+          <div className="mt-5 rounded-xl border-2 border-emerald-200 bg-emerald-50/30 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-900">
+                {attemptDetail?.mode === "full_mock"
+                  ? `Simulated Exam Drill-Down · ${attemptDetail.total_score_710}/710 (${attemptDetail.created_at.slice(0, 10)})`
+                  : attemptDetail
+                  ? `Attempt Drill-Down (${attemptDetail.mode.replace("_", " ")}) · ${attemptDetail.total_score_710}/710`
+                  : "Loading Attempt Drill-Down..."}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAttemptId(null);
+                  setAttemptDetail(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" /> Close
+              </button>
+            </div>
+
+            {loadingAttempt ? (
+              <div className="flex items-center gap-2 text-xs text-slate-600 py-3">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" /> Loading saved breakdown...
+              </div>
+            ) : attemptErr ? (
+              <div className="text-xs text-rose-600">{attemptErr}</div>
+            ) : attemptDetail?.report ? (
+              <WholeExamFeedbackReport
+                report={attemptDetail.report}
+                onNavigate={(tab, sub) => onNavigate?.(tab, sub)}
+                onAskChat={(prompt) =>
+                  onDrillToChat(prompt, { attempt_id: attemptDetail.attempt_id, mode: "full_mock" })
+                }
+                onRetake={() => onNavigate?.("mock")}
+              />
+            ) : attemptDetail ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {(["writing", "listening", "reading", "translation"] as const).map((sec) => (
+                    <div key={sec} className="rounded-lg border border-slate-200 bg-white p-2.5">
+                      <div className="capitalize text-slate-500">{sec}</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {attemptDetail.section_scores[sec]}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {attemptDetail.subsections.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {attemptDetail.subsections.map((s) => (
+                      <span
+                        key={s.subsection}
+                        className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700"
+                      >
+                        {s.subsection}: {s.accuracy_pct}%
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onDrillToChat(attemptDetail.suggested_chat_prompt, {
+                        attempt_id: attemptDetail.attempt_id,
+                        section: attemptDetail.section,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" /> Analyze in AI Coach
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {attemptDetail && attemptDetail.mistakes.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-emerald-200/70">
+                <div className="text-xs font-bold text-slate-700">
+                  Recorded Missed Questions ({attemptDetail.mistakes.length})
+                </div>
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                  {attemptDetail.mistakes.map((m) => (
+                    <div key={m.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900">
+                          Q{m.question_number} ({m.subsection}) · {m.error_type}
+                        </span>
+                        <span className="text-rose-600 font-semibold">
+                          Your: {m.user_answer} → Correct: {m.correct_answer}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-slate-700">{m.prompt_snippet}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Section Comparison + Error Tags & Pacing */}

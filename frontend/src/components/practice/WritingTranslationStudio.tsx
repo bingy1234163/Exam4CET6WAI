@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { PenTool, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
@@ -37,6 +37,76 @@ export function WritingTranslationStudio({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
   const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
+  const [sampleExpanded, setSampleExpanded] = useState(false);
+  const [answersHydrated, setAnswersHydrated] = useState(false);
+  const [pointHydrated, setPointHydrated] = useState(false);
+
+  const pointStorageKey = `exam4cet6wai_writing_point_${examId}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(pointStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sub?: string };
+        if (!initialSub && (parsed.sub === "writing" || parsed.sub === "translation")) {
+          setSub(parsed.sub);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setPointHydrated(true);
+    }
+  }, [pointStorageKey, initialSub]);
+
+  useEffect(() => {
+    if (!pointHydrated) return;
+    try {
+      window.localStorage.setItem(pointStorageKey, JSON.stringify({ sub }));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pointHydrated, pointStorageKey, sub]);
+
+  const activeAnswerExamId = similarItem ? similarItem.exam_id : examId;
+
+  useEffect(() => {
+    let active = true;
+    setAnswersHydrated(false);
+    api
+      .getSavedAnswers(sub, activeAnswerExamId, sub)
+      .then((res) => {
+        if (!active) return;
+        const text = res.saved?.answers?.text;
+        if (typeof text === "string" && text.length > 0) {
+          if (sub === "writing") setEssay(text);
+          else setTranslation(text);
+        }
+        setAnswersHydrated(true);
+      })
+      .catch(() => {
+        if (active) setAnswersHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeAnswerExamId, sub]);
+
+  const activeTextValue = sub === "writing" ? essay : translation;
+  useEffect(() => {
+    if (!answersHydrated || !activeTextValue.trim()) return;
+    const id = window.setTimeout(() => {
+      api
+        .saveAnswers({
+          scope: sub,
+          exam_id: activeAnswerExamId,
+          subsection: sub,
+          answers: { text: activeTextValue },
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [answersHydrated, activeAnswerExamId, sub, activeTextValue]);
 
   const activePrompt =
     similarItem && sub === "writing" ? similarItem.payload?.prompt || "" : writingData?.prompt || "";
@@ -57,6 +127,7 @@ export function WritingTranslationStudio({
   const handleGrade = async () => {
     setLoading(true);
     setErrorMsg(null);
+    setSampleExpanded(false);
     const activeExamId = similarItem ? similarItem.exam_id : examId;
     try {
       if (sub === "writing") {
@@ -168,6 +239,14 @@ export function WritingTranslationStudio({
           rows={9}
           value={sub === "writing" ? essay : translation}
           onChange={(e) => (sub === "writing" ? setEssay(e.target.value) : setTranslation(e.target.value))}
+          onClick={(e) => {
+            if (e.detail === 3) {
+              e.preventDefault();
+              const el = e.currentTarget;
+              el.select();
+              requestAnimationFrame(() => el.select());
+            }
+          }}
           placeholder={
             sub === "writing"
               ? "Write your CET-6 essay here (target 150–200 words)..."
@@ -227,13 +306,41 @@ export function WritingTranslationStudio({
             ))}
           </div>
 
-          <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3.5 text-xs select-text">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <div className="font-bold text-indigo-900">550-Band Upgrade Sample</div>
-              <CopyButton text={result.upgrade_550_sample} label="Copy Sample" />
-            </div>
-            <p className="text-indigo-950 leading-relaxed">{result.upgrade_550_sample}</p>
-          </div>
+          {(() => {
+            const fullSample = (result.upgrade_550_sample || "").trim();
+            const sampleWords = fullSample.split(/\s+/).filter(Boolean).length;
+            const sentenceMatches = fullSample.match(/[^.!?]+[.!?]+/g) || [];
+            const previewSample =
+              sentenceMatches.length > 2
+                ? sentenceMatches.slice(0, 2).join(" ").trim()
+                : fullSample.slice(0, 220).trim();
+            const hasMore = fullSample.length > previewSample.length + 10;
+            return (
+              <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3.5 text-xs select-text space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-indigo-900">
+                    550-Band Upgrade Sample
+                    <span className="ml-1.5 font-normal text-indigo-700">({sampleWords} words)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {hasMore && (
+                      <button
+                        type="button"
+                        onClick={() => setSampleExpanded((v) => !v)}
+                        className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        {sampleExpanded ? "Collapse" : "Expand Full Text"}
+                      </button>
+                    )}
+                    <CopyButton text={fullSample} label="Copy Full Sample" />
+                  </div>
+                </div>
+                <p className="text-indigo-950 leading-relaxed whitespace-pre-line">
+                  {sampleExpanded || !hasMore ? fullSample : `${previewSample}…`}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

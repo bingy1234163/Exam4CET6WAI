@@ -41,6 +41,32 @@ export function AreaPdcaBar({ area, refreshKey = 0, onFocusSubsection, onAskChat
 
   const methodology = data.priority_subsection?.methodology;
 
+  const handleAreaPdcaClick = (stage: string) => {
+    const s = stage.toUpperCase();
+    if (s === "PLAN") {
+      onFocusSubsection?.(data.priority_subsection.subsection);
+    } else if (s === "DO") {
+      onFocusSubsection?.(data.priority_subsection.subsection);
+      setExpanded(false);
+    } else if (s === "CHECK") {
+      onAskChat?.(
+        `Check my latest ${data.label} score (${data.current_score}/${data.max_score}, target ${data.target_score}) and pinpoint my top error pattern.`
+      );
+    } else {
+      onAskChat?.(
+        `Give me a 3-minute remedial micro-drill for ${data.priority_subsection.label} using "${methodology?.title || "targeted review"}".`
+      );
+    }
+  };
+
+  const stageActionLabel = (stage: string) => {
+    const s = stage.toUpperCase();
+    if (s === "PLAN") return "Focus Priority →";
+    if (s === "DO") return "Start Drill →";
+    if (s === "CHECK") return "Review Score in Chat →";
+    return "Launch Micro-Drill →";
+  };
+
   return (
     <div className="rounded-xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/60 shadow-sm">
       {/* Compact Header Strip */}
@@ -92,15 +118,22 @@ export function AreaPdcaBar({ area, refreshKey = 0, onFocusSubsection, onAskChat
           {/* 4-Step Area PDCA */}
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {data.pdca_steps.map((step) => (
-              <div
+              <button
                 key={step.stage}
-                className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
+                type="button"
+                onClick={() => handleAreaPdcaClick(step.stage)}
+                className="flex flex-col justify-between text-left rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1.5 hover:border-indigo-400 hover:bg-indigo-50/40 transition cursor-pointer"
               >
-                <div className="font-bold uppercase tracking-wide text-indigo-700">
-                  {step.title}
+                <div className="space-y-1">
+                  <div className="font-bold uppercase tracking-wide text-indigo-700">
+                    {step.title}
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">{step.summary}</p>
                 </div>
-                <p className="text-slate-600 leading-relaxed">{step.summary}</p>
-              </div>
+                <span className="text-[11px] font-semibold text-indigo-600">
+                  {stageActionLabel(step.stage)}
+                </span>
+              </button>
             ))}
           </div>
 

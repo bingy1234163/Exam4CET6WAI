@@ -428,5 +428,420 @@ def test_practice_similar_pool_and_grading(client: TestClient):
         assert res.json()["payload"]
 
 
+def test_mock_exam_persistence_and_attempt_drilldown(client: TestClient):
+    headers = {"X-Session-Id": "mock-drilldown-test"}
+    sub_res = client.post(
+        "/api/mock/submit",
+        headers=headers,
+        json={
+            "exam_id": "cet6-mock-demo-001",
+            "mcq_answers": {"1": "A", "2": "B", "26": "C", "46": "D"},
+            "essay_text": "Digital literacy has become essential for university students in modern society. " * 12,
+            "translation_text": "High-speed rail has transformed regional connectivity across China.",
+            "duration_sec": 3600,
+            "mode": "flexible",
+        },
+    )
+    assert sub_res.status_code == 200
+    report = sub_res.json()
+    attempt_id = report["attempt_id"]
+
+    # Confirm mock history lists the persisted simulated exam
+    hist = client.get("/api/mock/history", headers=headers)
+    assert hist.status_code == 200
+    ids = [a["attempt_id"] for a in hist.json()["attempts"]]
+    assert attempt_id in ids
+
+    # Confirm attempt drilldown returns the complete saved 5-part report
+    detail_res = client.get(f"/api/analytics/attempts/{attempt_id}", headers=headers)
+    assert detail_res.status_code == 200
+    detail = detail_res.json()
+    assert detail["mode"] == "full_mock"
+    assert detail["report"] is not None
+    assert detail["report"]["attempt_id"] == attempt_id
+    assert len(detail["report"]["analysis"]["section_breakdown"]) == 4
+    assert len(detail["report"]["priority"]) >= 1
+
+
+def test_milestone_target_steps_upward_when_score_exceeds_goal():
+    from backend.app.services.pdca_roi import compute_next_level_target
+
+    high = compute_next_level_target(521, 425)
+    assert high["next_level_target"] == 550
+    assert high["final_target"] == 550
+    assert high["score_gap"] == 29
+    assert high["goal_reached"] is True
+
+    normal = compute_next_level_target(398, 425)
+    assert normal["next_level_target"] == 425
+    assert normal["final_target"] == 425
+    assert normal["score_gap"] == 27
+    assert normal["goal_reached"] is False
+
+
+def test_auth_wechat_oauth_and_rbac_permissions(client: TestClient):
+    # 1. Guest mode allowed by default
+    guest_headers = {"X-Session-Id": "guest-auth-test-01"}
+    me_guest = client.get("/api/auth/me", headers=guest_headers)
+    assert me_guest.status_code == 200
+    assert me_guest.json()["user"]["role"] == "guest"
+    assert me_guest.json()["user"]["authenticated"] is False
+
+    # Guest cannot access account management or admin endpoints
+    assert client.get("/api/admin/users", headers=guest_headers).status_code == 401
+
+    # 2. Register first account (becomes admin) and claim guest data
+    reg1 = client.post(
+        "/api/auth/register",
+        headers=guest_headers,
+        json={
+            "username": "bing_admin",
+            "password": "password123",
+            "display_name": "Bing Admin",
+            "email": "bing@example.com",
+            "claim_guest_data": True,
+        },
+    )
+    assert reg1.status_code == 200
+    admin_token = reg1.json()["token"]
+    assert reg1.json()["user"]["role"] == "admin"
+    assert "users:manage_roles" in reg1.json()["user"]["permissions"]
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # 3. Register second account (student role) -> blocked by RBAC on admin endpoints
+    reg2 = client.post(
+        "/api/auth/register",
+        json={"username": "student_two", "password": "password123", "display_name": "Student Two"},
+    )
+    assert reg2.status_code == 200
+    stu_data = reg2.json()
+    assert stu_data["user"]["role"] == "student"
+    stu_headers = {"Authorization": f"Bearer {stu_data['token']}"}
+    assert client.get("/api/admin/users", headers=stu_headers).status_code == 403
+
+    # 4. Admin lists users & promotes student_two to teacher
+    users_res = client.get("/api/admin/users", headers=admin_headers)
+    assert users_res.status_code == 200
+    assert len(users_res.json()["users"]) >= 2
+
+    patch_res = client.patch(
+        f"/api/admin/users/{stu_data['user']['id']}",
+        headers=admin_headers,
+        json={"role": "teacher"},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["user"]["role"] == "teacher"
+    assert "content:manage" in patch_res.json()["user"]["permissions"]
+
+    # 5. WeChat OAuth flow (sandbox) + link Google to existing account
+    start_wx = client.get("/api/auth/oauth/wechat/start")
+    assert start_wx.status_code == 200
+    wx_state = start_wx.json()["state"]
+    done_wx = client.post(
+        "/api/auth/oauth/wechat/sandbox-complete",
+        json={"state": wx_state, "display_name": "WeChat Tester", "provider_user_id": "wx-openid-999"},
+    )
+    assert done_wx.status_code == 200
+    wx_token = done_wx.json()["token"]
+    assert done_wx.json()["user"]["connected_providers"][0]["provider"] == "wechat"
+
+    # Verify WeChat session works via Bearer token
+    wx_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {wx_token}"})
+    assert wx_me.status_code == 200
+    assert wx_me.json()["user"]["authenticated"] is True
+    assert wx_me.json()["user"]["name"] == "WeChat Tester"
+
+
+def test_saved_answers_retention_expiry_and_fifo_quota(client: TestClient):
+    from backend.app.db import get_conn
+    from backend.app.services.answer_store import save_user_answers
+
+    headers = {"X-Session-Id": "ans-retention-test-01"}
+
+    # 1. Default retention settings (30d / 100 MB) and update to 180d (6 months)
+    s0 = client.get("/api/answers/settings", headers=headers).json()
+    assert s0["answer_retention_days"] == 30
+    assert s0["storage_limit_mb"] == 100
+
+    s1 = client.patch(
+        "/api/answers/settings",
+        headers=headers,
+        json={"answer_retention_days": 180},
+    )
+    assert s1.status_code == 200
+    assert s1.json()["answer_retention_days"] == 180
+
+    # 2. Save & restore mock answers (kept for back-check until expired)
+    put_res = client.put(
+        "/api/answers",
+        headers=headers,
+        json={
+            "scope": "mock",
+            "exam_id": "cet6-mock-demo-001",
+            "subsection": "",
+            "answers": {"mcqAnswers": {"1": "A", "2": "C"}, "essay": "My saved draft essay."},
+        },
+    )
+    assert put_res.status_code == 200
+
+    get_res = client.get(
+        "/api/answers?scope=mock&exam_id=cet6-mock-demo-001",
+        headers=headers,
+    ).json()
+    assert get_res["saved"]["answers"]["mcqAnswers"]["1"] == "A"
+    assert get_res["saved"]["answers"]["essay"] == "My saved draft essay."
+
+    # 3. FIFO oldest-first eviction when per-user storage exceeds limit
+    conn = get_conn()
+    try:
+        # Insert an older record and a newer record, then enforce a small byte limit
+        save_user_answers(
+            conn,
+            "ans-retention-test-01",
+            scope="writing",
+            exam_id="old-exam",
+            answers={"text": "X" * 2000},
+        )
+        conn.execute(
+            "UPDATE saved_answers SET updated_at = '2020-01-01T00:00:00+00:00' WHERE exam_id = 'old-exam'"
+        )
+        conn.commit()
+
+        quota_res = save_user_answers(
+            conn,
+            "ans-retention-test-01",
+            scope="writing",
+            exam_id="new-exam",
+            answers={"text": "Y" * 1000},
+            limit_bytes_override=1500,
+        )
+        assert quota_res["evicted_count"] >= 1
+        old_row = conn.execute(
+            "SELECT id FROM saved_answers WHERE user_id = ? AND exam_id = 'old-exam'",
+            ("ans-retention-test-01",),
+        ).fetchone()
+        new_row = conn.execute(
+            "SELECT id FROM saved_answers WHERE user_id = ? AND exam_id = 'new-exam'",
+            ("ans-retention-test-01",),
+        ).fetchone()
+        assert old_row is None
+        assert new_row is not None
+    finally:
+        conn.close()
+
+
+def test_issue_reports_auto_triage_admin_queue_and_notifications(client: TestClient):
+    # 1. Guest submits a critical crash bug -> auto-triaged as bug / critical / P0
+    r1 = client.post(
+        "/api/reports",
+        headers={"X-Session-Id": "bug-reporter-01"},
+        json={
+            "title": "500 crash when submitting mock exam",
+            "description": "Got a blank page and 500 error during full mock submit.",
+            "active_tab": "mock",
+            "device_class": "pc",
+        },
+    )
+    assert r1.status_code == 200
+    rep1 = r1.json()["report"]
+    assert rep1["report_type"] == "bug"
+    assert rep1["impact"] == "critical"
+    assert rep1["priority"] == "P0"
+
+    # 2. Guest submits an enhancement request -> auto-triaged as er / low / P3
+    r2 = client.post(
+        "/api/reports",
+        headers={"X-Session-Id": "bug-reporter-01"},
+        json={
+            "title": "Feature request: add dark mode theme",
+            "description": "Would be nice to support dark mode for late night study.",
+            "active_tab": "dashboard",
+            "device_class": "mobile",
+        },
+    )
+    assert r2.status_code == 200
+    rep2 = r2.json()["report"]
+    assert rep2["report_type"] == "er"
+    assert rep2["priority"] == "P3"
+
+    # 3. Guest cannot access Admin reports or notification settings
+    assert client.get("/api/admin/reports", headers={"X-Session-Id": "bug-reporter-01"}).status_code == 401
+    assert (
+        client.get("/api/admin/notifications/settings", headers={"X-Session-Id": "bug-reporter-01"}).status_code
+        == 401
+    )
+
+    # 4. Register first account (admin) -> can list/filter reports, configure Slack/WeChat/Email/Mobile, and mark pr_ready
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "opsadmin", "password": "password123", "display_name": "Ops Admin"},
+    )
+    assert reg.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    queue = client.get("/api/admin/reports?priority=P0", headers=admin_headers).json()["reports"]
+    assert len(queue) == 1
+    assert queue[0]["id"] == rep1["id"]
+
+    # Configure notification channels in Admin backend
+    ns = client.patch(
+        "/api/admin/notifications/settings",
+        headers=admin_headers,
+        json={
+            "slack_enabled": True,
+            "slack_webhook_url": "https://hooks.slack.com/services/T000/B000/XXXX",
+            "wechat_enabled": True,
+            "wechat_webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo",
+            "email_enabled": True,
+            "email_recipients": "admin@example.com",
+            "mobile_enabled": True,
+            "mobile_webhook_url": "https://api.day.app/demo",
+            "notify_on_p0_p1": True,
+            "notify_on_pr_ready": True,
+        },
+    )
+    assert ns.status_code == 200
+    assert ns.json()["slack_enabled"] is True
+    assert ns.json()["wechat_enabled"] is True
+    assert ns.json()["email_enabled"] is True
+    assert ns.json()["mobile_enabled"] is True
+
+    # Transition report to approved_deploy (manual deploy gate)
+    upd = client.patch(
+        f"/api/admin/reports/{rep1['id']}",
+        headers=admin_headers,
+        json={"status": "approved_deploy", "pr_url": "https://github.com/bingy1234163/Exam4CET6WAI/pull/99"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["report"]["status"] == "approved_deploy"
+    assert upd.json()["report"]["deploy_approved_by"] == "Ops Admin"
+
+
+def test_wechat_and_alipay_payments_and_admin_refund(client: TestClient):
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "payadmin", "password": "password123", "display_name": "Pay Admin"},
+    )
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    # 1. Fetch plans & providers (WeChat Pay + Alipay)
+    plans_res = client.get("/api/payments/plans", headers=headers)
+    assert plans_res.status_code == 200
+    data = plans_res.json()
+    assert {p["provider"] for p in data["providers"]} == {"wechat", "alipay"}
+    assert data["entitlement"]["is_pro"] is False
+
+    # 2. Create WeChat Pay Native QR order & complete via sandbox
+    wx_ord = client.post(
+        "/api/payments/orders",
+        headers=headers,
+        json={"provider": "wechat", "plan_id": "pro_season"},
+    )
+    assert wx_ord.status_code == 200
+    order = wx_ord.json()["order"]
+    assert order["provider"] == "wechat"
+    assert order["qr_code_url"].startswith("weixin://")
+    assert order["price_cny"] == 49.0
+
+    paid = client.post(f"/api/payments/orders/{order['id']}/sandbox-pay", headers=headers)
+    assert paid.status_code == 200
+    assert paid.json()["order"]["status"] == "paid"
+    assert paid.json()["entitlement"]["is_pro"] is True
+    assert paid.json()["entitlement"]["plan_tier"] == "pro_season"
+
+    # 3. Create Alipay order & complete via webhook
+    ali_ord = client.post(
+        "/api/payments/orders",
+        headers=headers,
+        json={"provider": "alipay", "plan_id": "pro_monthly"},
+    )
+    assert ali_ord.status_code == 200
+    ali = ali_ord.json()["order"]
+    assert "alipay" in ali["checkout_url"]
+
+    wh = client.post(
+        "/api/payments/webhook/alipay",
+        json={
+            "out_trade_no": ali["out_trade_no"],
+            "provider_trade_no": "ALI-2026-DEMO",
+            "trade_status": "TRADE_SUCCESS",
+        },
+    )
+    assert wh.status_code == 200
+    assert wh.json()["order"]["status"] == "paid"
+
+    # 4. Admin lists revenue and refunds Alipay order
+    adm = client.get("/api/admin/payments/orders", headers=headers).json()
+    assert adm["summary"]["paid_orders"] == 2
+    assert adm["summary"]["total_revenue_cny"] == 68.0
+
+    ref = client.post(f"/api/admin/payments/orders/{ali['id']}/refund", headers=headers)
+    assert ref.status_code == 200
+    assert ref.json()["order"]["status"] == "refunded"
+
+
+def test_free_15min_daily_ai_coach_quota_and_pro_unlock(client: TestClient):
+    from backend.app.db import get_conn
+    from backend.app.services.payments import _today_utc
+
+    headers = {"X-Session-Id": "free-quota-user-01"}
+
+    # 1. Free user starts with 15 min (900s) daily AI Coach quota
+    q0 = client.get("/api/chat/quota", headers=headers).json()
+    assert q0["is_pro"] is False
+    assert q0["limit_seconds"] == 900
+    assert q0["remaining_seconds"] == 900
+    assert q0["exceeded"] is False
+
+    # 2. Exhaust today's 900s -> POST /api/chat/message returns HTTP 402
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO chat_daily_usage (user_id, usage_date, used_seconds, last_active_at)
+            VALUES (?, ?, 900, '2026-01-01T00:00:00+00:00')
+            ON CONFLICT(user_id, usage_date) DO UPDATE SET used_seconds = 900
+            """,
+            ("free-quota-user-01", _today_utc()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    blocked = client.post(
+        "/api/chat/message",
+        headers=headers,
+        json={"message": "Help me with Listening", "context": {"active_tab": "listening"}},
+    )
+    assert blocked.status_code == 402
+
+    # 3. Upgrade to Pro via WeChat Pay sandbox -> unlimited AI Coach unlocked
+    ord_res = client.post(
+        "/api/payments/orders",
+        headers=headers,
+        json={"provider": "wechat", "plan_id": "pro_monthly"},
+    ).json()["order"]
+    client.post(f"/api/payments/orders/{ord_res['id']}/sandbox-pay", headers=headers)
+
+    q1 = client.get("/api/chat/quota", headers=headers).json()
+    assert q1["is_pro"] is True
+    assert q1["unlimited"] is True
+    assert q1["exceeded"] is False
+
+    ok_chat = client.post(
+        "/api/chat/message",
+        headers=headers,
+        json={"message": "Help me with Listening", "context": {"active_tab": "listening"}},
+    )
+    assert ok_chat.status_code == 200
+
+
+
+
+
+
+
+
 
 

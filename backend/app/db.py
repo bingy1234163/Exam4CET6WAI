@@ -18,6 +18,13 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    username TEXT,
+    email TEXT,
+    password_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'guest',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    is_guest INTEGER NOT NULL DEFAULT 1,
+    avatar_url TEXT NOT NULL DEFAULT '',
     target_score INTEGER NOT NULL DEFAULT 425,
     exam_date TEXT NOT NULL,
     persona_version TEXT NOT NULL DEFAULT 'V1_CRAMMER',
@@ -26,6 +33,10 @@ CREATE TABLE IF NOT EXISTS users (
     estimated_score INTEGER NOT NULL DEFAULT 392,
     pdca_stage TEXT NOT NULL DEFAULT 'PLAN',
     chat_retention_days INTEGER NOT NULL DEFAULT 30,
+    answer_retention_days INTEGER NOT NULL DEFAULT 30,
+    storage_limit_mb INTEGER NOT NULL DEFAULT 100,
+    plan_tier TEXT NOT NULL DEFAULT 'free',
+    plan_expires_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -118,6 +129,128 @@ CREATE TABLE IF NOT EXISTS seen_practice_items (
     seen_at TEXT NOT NULL,
     UNIQUE(user_id, item_id)
 );
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    provider_user_id TEXT NOT NULL,
+    union_id TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    profile_json TEXT NOT NULL DEFAULT '{}',
+    linked_at TEXT NOT NULL,
+    UNIQUE(provider, provider_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'login',
+    guest_user_id TEXT NOT NULL DEFAULT '',
+    link_user_id TEXT NOT NULL DEFAULT '',
+    redirect_origin TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_answers (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    exam_id TEXT NOT NULL,
+    subsection TEXT NOT NULL DEFAULT '',
+    answers_json TEXT NOT NULL DEFAULT '{}',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(user_id, scope, exam_id, subsection)
+);
+
+CREATE TABLE IF NOT EXISTS issue_reports (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    reporter_name TEXT NOT NULL DEFAULT 'Guest',
+    reporter_role TEXT NOT NULL DEFAULT 'guest',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    report_type TEXT NOT NULL DEFAULT 'bug',
+    impact TEXT NOT NULL DEFAULT 'medium',
+    priority TEXT NOT NULL DEFAULT 'P2',
+    status TEXT NOT NULL DEFAULT 'triaged',
+    active_tab TEXT NOT NULL DEFAULT '',
+    device_class TEXT NOT NULL DEFAULT 'pc',
+    context_json TEXT NOT NULL DEFAULT '{}',
+    triage_reason TEXT NOT NULL DEFAULT '',
+    pr_url TEXT NOT NULL DEFAULT '',
+    deploy_approved_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_settings (
+    id TEXT PRIMARY KEY,
+    slack_enabled INTEGER NOT NULL DEFAULT 0,
+    slack_webhook_url TEXT NOT NULL DEFAULT '',
+    wechat_enabled INTEGER NOT NULL DEFAULT 0,
+    wechat_webhook_url TEXT NOT NULL DEFAULT '',
+    email_enabled INTEGER NOT NULL DEFAULT 0,
+    email_recipients TEXT NOT NULL DEFAULT '',
+    smtp_host TEXT NOT NULL DEFAULT '',
+    smtp_port INTEGER NOT NULL DEFAULT 587,
+    smtp_user TEXT NOT NULL DEFAULT '',
+    smtp_password TEXT NOT NULL DEFAULT '',
+    smtp_from TEXT NOT NULL DEFAULT '',
+    mobile_enabled INTEGER NOT NULL DEFAULT 0,
+    mobile_webhook_url TEXT NOT NULL DEFAULT '',
+    notify_on_p0_p1 INTEGER NOT NULL DEFAULT 1,
+    notify_on_pr_ready INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+    id TEXT PRIMARY KEY,
+    out_trade_no TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    amount_fen INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    status TEXT NOT NULL DEFAULT 'pending',
+    mode TEXT NOT NULL DEFAULT 'sandbox',
+    qr_code_url TEXT NOT NULL DEFAULT '',
+    checkout_url TEXT NOT NULL DEFAULT '',
+    provider_trade_no TEXT NOT NULL DEFAULT '',
+    paid_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_daily_usage (
+    user_id TEXT NOT NULL,
+    usage_date TEXT NOT NULL,
+    used_seconds INTEGER NOT NULL DEFAULT 0,
+    last_active_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, usage_date)
+);
 """
 
 
@@ -145,10 +278,33 @@ def init_db(db_path: Optional[Path] = None) -> None:
     conn = get_conn(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
-        # Safe additive migration for existing SQLite databases
+        # Safe additive migrations for existing SQLite databases
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "chat_retention_days" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN chat_retention_days INTEGER NOT NULL DEFAULT 30")
+        migrations = [
+            ("chat_retention_days", "ALTER TABLE users ADD COLUMN chat_retention_days INTEGER NOT NULL DEFAULT 30"),
+            ("username", "ALTER TABLE users ADD COLUMN username TEXT"),
+            ("email", "ALTER TABLE users ADD COLUMN email TEXT"),
+            ("password_hash", "ALTER TABLE users ADD COLUMN password_hash TEXT"),
+            ("role", "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'guest'"),
+            ("is_active", "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"),
+            ("is_guest", "ALTER TABLE users ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 1"),
+            ("avatar_url", "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''"),
+            ("answer_retention_days", "ALTER TABLE users ADD COLUMN answer_retention_days INTEGER NOT NULL DEFAULT 30"),
+            ("storage_limit_mb", "ALTER TABLE users ADD COLUMN storage_limit_mb INTEGER NOT NULL DEFAULT 100"),
+            ("plan_tier", "ALTER TABLE users ADD COLUMN plan_tier TEXT NOT NULL DEFAULT 'free'"),
+            ("plan_expires_at", "ALTER TABLE users ADD COLUMN plan_expires_at TEXT NOT NULL DEFAULT ''"),
+        ]
+        for col_name, ddl in migrations:
+            if col_name not in cols:
+                conn.execute(ddl)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique "
+            "ON users(LOWER(username)) WHERE username IS NOT NULL AND username != ''"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique "
+            "ON users(LOWER(email)) WHERE email IS NOT NULL AND email != ''"
+        )
         _seed_if_empty(conn)
         conn.commit()
     finally:

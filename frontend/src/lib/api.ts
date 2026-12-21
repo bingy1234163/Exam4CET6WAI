@@ -1,10 +1,22 @@
 import type {
+  AdminUserSummary,
   AreaPdcaSummary,
+  AttemptDetail,
+  AuthUser,
   ChatContextPayload,
   ChatHistoryBundle,
   ChatMessage,
+  IssueReport,
   MistakeItem,
   MockExamReport,
+  MockHistoryItem,
+  NotificationLogEntry,
+  NotificationSettings,
+  OAuthProviderInfo,
+  PaymentEntitlement,
+  PaymentOrder,
+  PaymentPlan,
+  PaymentProviderStatus,
   PdcaRoiResponse,
   RubricResult,
   ScoreAnalytics,
@@ -17,6 +29,18 @@ import type {
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "exam4cet6wai_session_id";
+const AUTH_TOKEN_STORAGE_KEY = "exam4cet6wai_auth_token";
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+}
+
+export function setAuthToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+  else window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+}
 
 export function getClientSessionId(): string {
   if (typeof window === "undefined") return "default-user";
@@ -33,17 +57,27 @@ export function getClientSessionId(): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
       "X-Session-Id": getClientSessionId(),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers || {}),
     },
     cache: "no-store",
   });
   if (!res.ok) {
     const text = await res.text();
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed.detail === "string") {
+        throw new Error(parsed.detail);
+      }
+    } catch (e) {
+      if (e instanceof Error && !e.message.startsWith("Unexpected")) throw e;
+    }
     throw new Error(`API ${res.status}: ${text}`);
   }
   return res.json() as Promise<T>;
@@ -77,6 +111,9 @@ export const api = {
       suggested_chat_prompt: string;
     }>(`/api/analytics/drilldown?${qs.toString()}`);
   },
+  getAttemptDetail: (attemptId: string) =>
+    request<AttemptDetail>(`/api/analytics/attempts/${encodeURIComponent(attemptId)}`),
+  getMockHistory: () => request<{ attempts: MockHistoryItem[] }>("/api/mock/history"),
 
   listExams: () =>
     request<{ exams: { id: string; title: string; source: string; quality_score: number }[] }>("/api/exams"),
@@ -179,4 +216,223 @@ export const api = {
     const qs = activeTab ? `?active_tab=${encodeURIComponent(activeTab)}` : "";
     return request<{ status: string }>(`/api/chat/history${qs}`, { method: "DELETE" });
   },
+
+  // Auth, 3rd-party OAuth (WeChat/Google/GitHub), Account & RBAC
+  getAuthProviders: () =>
+    request<{ providers: OAuthProviderInfo[]; roles: Record<string, string[]> }>("/api/auth/providers"),
+  getAuthMe: () => request<{ user: AuthUser }>("/api/auth/me"),
+  register: (body: {
+    username: string;
+    password: string;
+    display_name?: string;
+    email?: string;
+    claim_guest_data?: boolean;
+  }) =>
+    request<{ token: string; expires_at: string; claimed_guest_data: boolean; user: AuthUser }>(
+      "/api/auth/register",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  login: (body: { identifier: string; password: string }) =>
+    request<{ token: string; expires_at: string; user: AuthUser }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
+  updateAccountProfile: (body: {
+    name?: string;
+    email?: string;
+    target_score?: number;
+    exam_date?: string;
+    avg_daily_minutes?: number;
+    chat_retention_days?: number;
+  }) => request<{ user: AuthUser }>("/api/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    request<{ status: string }>("/api/auth/change-password", { method: "POST", body: JSON.stringify(body) }),
+  deleteAccount: (password: string) =>
+    request<{ status: string }>("/api/auth/account", { method: "DELETE", body: JSON.stringify({ password }) }),
+
+  startOAuth: (provider: string, mode: "login" | "link" = "login") => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const qs = new URLSearchParams({ mode, redirect_origin: origin });
+    return request<{
+      provider: string;
+      mode: "live" | "sandbox";
+      state: string;
+      authorize_url: string | null;
+      message?: string;
+    }>(`/api/auth/oauth/${encodeURIComponent(provider)}/start?${qs.toString()}`);
+  },
+  completeOAuthSandbox: (
+    provider: string,
+    body: { state: string; display_name: string; provider_user_id?: string }
+  ) =>
+    request<{ mode: string; token?: string; user: AuthUser }>(
+      `/api/auth/oauth/${encodeURIComponent(provider)}/sandbox-complete`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  unlinkOAuth: (provider: string) =>
+    request<{ user: AuthUser }>(`/api/auth/oauth/${encodeURIComponent(provider)}/unlink`, {
+      method: "DELETE",
+    }),
+
+  adminListUsers: () =>
+    request<{ users: AdminUserSummary[]; roles: Record<string, string[]> }>("/api/admin/users"),
+  adminUpdateUser: (userId: string, body: { role?: "student" | "teacher" | "admin"; is_active?: boolean }) =>
+    request<{ user: AuthUser }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  // Saved Answers, Back-Check History & Per-User 100MB Storage Quota
+  getAnswerSettings: () =>
+    request<{
+      answer_retention_days: 7 | 30 | 180 | 365;
+      allowed_retention_days: number[];
+      storage_limit_mb: number;
+      estimated_bytes: number;
+      saved_count: number;
+    }>("/api/answers/settings"),
+  updateAnswerSettings: (body: { answer_retention_days?: 7 | 30 | 180 | 365; storage_limit_mb?: number }) =>
+    request<{
+      answer_retention_days: 7 | 30 | 180 | 365;
+      allowed_retention_days: number[];
+      storage_limit_mb: number;
+      estimated_bytes: number;
+      saved_count: number;
+    }>("/api/answers/settings", { method: "PATCH", body: JSON.stringify(body) }),
+  getSavedAnswers: (scope: "mock" | "listening" | "reading" | "writing" | "translation", examId: string, subsection = "") => {
+    const qs = new URLSearchParams({ scope, exam_id: examId, subsection });
+    return request<{
+      saved: {
+        scope: string;
+        exam_id: string;
+        subsection: string;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        answers: Record<string, any>;
+        byte_size: number;
+        updated_at: string;
+        expires_at: string;
+      } | null;
+    }>(`/api/answers?${qs.toString()}`);
+  },
+  saveAnswers: (body: {
+    scope: "mock" | "listening" | "reading" | "writing" | "translation";
+    exam_id: string;
+    subsection?: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    answers: Record<string, any>;
+  }) =>
+    request<{ updated_at: string; expires_at: string; estimated_bytes: number; evicted_count: number }>(
+      "/api/answers",
+      { method: "PUT", body: JSON.stringify(body) }
+    ),
+  deleteSavedAnswers: (params?: { scope?: string; exam_id?: string; subsection?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set("scope", params.scope);
+    if (params?.exam_id) qs.set("exam_id", params.exam_id);
+    if (params?.subsection !== undefined) qs.set("subsection", params.subsection);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ deleted: number }>(`/api/answers${suffix}`, { method: "DELETE" });
+  },
+
+  // ER / Bug Reports & Admin Notification Settings
+  createIssueReport: (body: {
+    title: string;
+    description: string;
+    type_hint?: "bug" | "er" | "ux" | "content" | "performance" | "security";
+    active_tab?: string;
+    device_class?: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    context?: Record<string, any>;
+  }) =>
+    request<{ report: IssueReport }>("/api/reports", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listMyIssueReports: () => request<{ reports: IssueReport[] }>("/api/reports/mine"),
+  adminListIssueReports: (filters?: {
+    report_type?: string;
+    impact?: string;
+    priority?: string;
+    status?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (filters?.report_type) qs.set("report_type", filters.report_type);
+    if (filters?.impact) qs.set("impact", filters.impact);
+    if (filters?.priority) qs.set("priority", filters.priority);
+    if (filters?.status) qs.set("status", filters.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ reports: IssueReport[] }>(`/api/admin/reports${suffix}`);
+  },
+  adminUpdateIssueReport: (
+    reportId: string,
+    body: {
+      report_type?: string;
+      impact?: string;
+      priority?: string;
+      status?: string;
+      pr_url?: string;
+    }
+  ) =>
+    request<{ report: IssueReport }>(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  adminGetNotificationSettings: () =>
+    request<NotificationSettings>("/api/admin/notifications/settings"),
+  adminUpdateNotificationSettings: (body: Partial<NotificationSettings>) =>
+    request<NotificationSettings>("/api/admin/notifications/settings", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  adminTestNotification: (channel?: "slack" | "wechat" | "email" | "mobile") =>
+    request<{ deliveries: NotificationLogEntry[] }>("/api/admin/notifications/test", {
+      method: "POST",
+      body: JSON.stringify({ channel }),
+    }),
+
+  // WeChat Pay & Alipay Payments
+  getChatQuota: () =>
+    request<{
+      is_pro: boolean;
+      plan_tier: string;
+      unlimited: boolean;
+      limit_seconds: number | null;
+      used_seconds: number;
+      remaining_seconds: number | null;
+      exceeded: boolean;
+      usage_date: string;
+    }>("/api/chat/quota"),
+  getPaymentPlans: () =>
+    request<{
+      plans: PaymentPlan[];
+      providers: PaymentProviderStatus[];
+      entitlement: PaymentEntitlement;
+    }>("/api/payments/plans"),
+  createPaymentOrder: (body: {
+    provider: "wechat" | "alipay";
+    plan_id: "pro_monthly" | "pro_season" | "pro_yearly";
+    return_origin?: string;
+  }) =>
+    request<{ order: PaymentOrder }>("/api/payments/orders", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listMyPaymentOrders: () =>
+    request<{ orders: PaymentOrder[]; entitlement: PaymentEntitlement }>("/api/payments/orders"),
+  completeSandboxPayment: (orderId: string) =>
+    request<{ order: PaymentOrder; entitlement: PaymentEntitlement }>(
+      `/api/payments/orders/${encodeURIComponent(orderId)}/sandbox-pay`,
+      { method: "POST" }
+    ),
+  adminListPaymentOrders: () =>
+    request<{
+      orders: PaymentOrder[];
+      summary: { total_orders: number; paid_orders: number; total_revenue_cny: number };
+    }>("/api/admin/payments/orders"),
+  adminRefundPaymentOrder: (orderId: string) =>
+    request<{ order: PaymentOrder }>(
+      `/api/admin/payments/orders/${encodeURIComponent(orderId)}/refund`,
+      { method: "POST" }
+    ),
 };

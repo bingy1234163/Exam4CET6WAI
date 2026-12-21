@@ -282,7 +282,8 @@ def grade_writing(
                         "content": (
                             "You are a concise CET-6 writing examiner. Return compact JSON ONLY with keys: "
                             "score_106_5 (float 0-106.5), summary (str, <=2 sentences), "
-                            "diffs (up to 3 items of {original, improved, reason}), upgrade_550_sample (str, <=120 words)."
+                            "diffs (up to 3 items of {original, improved, reason}), "
+                            "upgrade_550_sample (str, complete 3-paragraph CET-6 550-band model essay of 160-200 words separated by \\n\\n)."
                         ),
                     },
                     {
@@ -352,8 +353,19 @@ def grade_writing(
             f"Discourse connectors detected: {connectors}."
         )
         upgrade_sample = (
-            "Admittedly, digital tools streamline routine revision; nevertheless, university students must "
-            "cultivate independent analytical judgment so that technology augments rather than replaces critical thinking."
+            "In an era of rapid technological and social transformation, university students are increasingly "
+            "expected to balance efficiency with independent analytical judgment. Admittedly, modern digital "
+            "tools streamline routine academic work and broaden access to high-quality information; nevertheless, "
+            "unreflective reliance on convenience can gradually weaken deep reasoning.\n\n"
+            "From a practical perspective, sustainable academic growth depends on deliberate habits rather than "
+            "passive consumption. On campus, for instance, students who first formulate their own thesis, verify "
+            "primary evidence, and then use digital resources strictly for refinement consistently produce more "
+            "persuasive arguments than peers who outsource initial thinking. Moreover, cultivating disciplined "
+            "self-evaluation equips graduates to adapt to complex workplace challenges where clear judgment matters "
+            "far more than rote recall.\n\n"
+            "Consequently, both universities and learners should treat emerging tools as cognitive amplifiers "
+            "rather than substitutes for rigorous effort. Only by combining technological fluency with critical "
+            "reflection can today's students achieve lasting excellence in higher education and beyond."
         )
 
     band_label, band_note = _cet6_band(score)
@@ -402,7 +414,7 @@ def grade_translation(
                             "You are a strict CET-6 Translation grader (106.5-point scale). Return JSON ONLY: "
                             '{"score_106_5": float, "summary": str, '
                             '"diffs": [{"original": str, "improved": str, "reason": str}], '
-                            '"upgrade_550_sample": str}.'
+                            '"upgrade_550_sample": str (complete full 550-band English translation of the entire Chinese passage without truncation)}.'
                         ),
                     },
                     {
@@ -448,7 +460,7 @@ def grade_translation(
                 }
             )
         summary = f"Translated {word_count} English words across {len(sentences)} sentence(s). Key-term coverage: {round(overlap * 100)}%."
-        upgrade_sample = reference_english[:320] if reference_english else diffs[0]["improved"]
+        upgrade_sample = reference_english.strip() if reference_english else diffs[0]["improved"]
 
     band_label, band_note = _cet6_band(score)
     if persist_attempt:
@@ -744,12 +756,13 @@ def grade_full_mock_exam(
         for r in roi["roi_rankings"][:3]
     ]
 
-    return {
+    report = {
         "attempt_id": attempt_id,
         "exam_id": exam_id,
         "exam_title": exam_title,
         "mode": mode,
         "duration_sec": duration_sec,
+        "created_at": now_iso,
         "analysis": {
             "total_score": total_710,
             "previous_total": previous_total,
@@ -774,3 +787,25 @@ def grade_full_mock_exam(
             "section_targets": sec_targets,
         },
     }
+
+    conn.execute(
+        "UPDATE attempts SET answers_json = ?, feedback_json = ? WHERE id = ?",
+        (
+            json.dumps(
+                {
+                    "mcq_count": answered_mcq,
+                    "mcq_answers": mcq_answers,
+                    "essay_words": writing_rubric["word_count"],
+                    "translation_words": translation_rubric["word_count"],
+                    "mode": mode,
+                }
+            ),
+            json.dumps(report),
+            attempt_id,
+        ),
+    )
+    conn.commit()
+    from .answer_store import enforce_user_storage_quota
+    enforce_user_storage_quota(conn, user_id)
+    conn.commit()
+    return report

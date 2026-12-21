@@ -116,3 +116,110 @@ class TtsRequest(BaseModel):
     voice_preset: str = Field("helen", max_length=32)
     dialogue_mode: bool = True
     speaker_voices: Optional[Dict[str, str]] = None
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=6, max_length=128)
+    display_name: Optional[str] = Field(default=None, max_length=64)
+    email: Optional[str] = Field(default=None, max_length=120)
+    claim_guest_data: bool = True
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AccountProfileUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=64)
+    email: Optional[str] = Field(default=None, max_length=120)
+    target_score: Optional[int] = Field(default=None, ge=300, le=710)
+    exam_date: Optional[str] = None
+    avg_daily_minutes: Optional[int] = Field(default=None, ge=10, le=360)
+    chat_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = ""
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = ""
+
+
+class OAuthSandboxCompleteRequest(BaseModel):
+    state: str
+    display_name: str = Field(default="WeChat Student", max_length=64)
+    provider_user_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    role: Optional[Literal["student", "teacher", "admin"]] = None
+    is_active: Optional[bool] = None
+
+
+class SaveAnswersRequest(BaseModel):
+    scope: Literal["mock", "listening", "reading", "writing", "translation"]
+    exam_id: str = "cet6-mock-demo-001"
+    subsection: str = ""
+    answers: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AnswerSettingsUpdateRequest(BaseModel):
+    answer_retention_days: Optional[Literal[7, 30, 180, 365]] = None
+    storage_limit_mb: Optional[int] = Field(default=None, ge=1, le=10240)
+
+
+class IssueReportCreateRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    type_hint: Optional[Literal["bug", "er", "ux", "content", "performance", "security"]] = None
+    active_tab: str = Field(default="", max_length=64)
+    device_class: str = Field(default="pc", max_length=16)
+    context: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AdminIssueReportUpdateRequest(BaseModel):
+    report_type: Optional[Literal["bug", "er", "ux", "content", "performance", "security"]] = None
+    impact: Optional[Literal["critical", "high", "medium", "low"]] = None
+    priority: Optional[Literal["P0", "P1", "P2", "P3"]] = None
+    status: Optional[
+        Literal["new", "triaged", "fixing", "pr_ready", "approved_deploy", "deployed", "rejected"]
+    ] = None
+    pr_url: Optional[str] = Field(default=None, max_length=500)
+
+
+class NotificationSettingsUpdateRequest(BaseModel):
+    slack_enabled: Optional[bool] = None
+    slack_webhook_url: Optional[str] = Field(default=None, max_length=1000)
+    wechat_enabled: Optional[bool] = None
+    wechat_webhook_url: Optional[str] = Field(default=None, max_length=1000)
+    email_enabled: Optional[bool] = None
+    email_recipients: Optional[str] = Field(default=None, max_length=1000)
+    smtp_host: Optional[str] = Field(default=None, max_length=255)
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    smtp_user: Optional[str] = Field(default=None, max_length=255)
+    smtp_password: Optional[str] = Field(default=None, max_length=255)
+    smtp_from: Optional[str] = Field(default=None, max_length=255)
+    mobile_enabled: Optional[bool] = None
+    mobile_webhook_url: Optional[str] = Field(default=None, max_length=1000)
+    notify_on_p0_p1: Optional[bool] = None
+    notify_on_pr_ready: Optional[bool] = None
+
+
+class NotificationTestRequest(BaseModel):
+    channel: Optional[Literal["slack", "wechat", "email", "mobile"]] = None
+
+
+class PaymentOrderCreateRequest(BaseModel):
+    provider: Literal["wechat", "alipay"]
+    plan_id: Literal["pro_monthly", "pro_season", "pro_yearly"]
+    return_origin: str = Field(default="", max_length=255)
+
+
+class PaymentWebhookRequest(BaseModel):
+    out_trade_no: str = Field(min_length=4, max_length=128)
+    provider_trade_no: str = Field(default="", max_length=128)
+    trade_status: str = Field(default="SUCCESS", max_length=64)

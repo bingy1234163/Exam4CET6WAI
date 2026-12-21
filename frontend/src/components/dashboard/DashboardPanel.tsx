@@ -74,6 +74,29 @@ export function DashboardPanel({
     }
   };
 
+  const handlePdcaStepClick = (stage: string) => {
+    const s = stage.toUpperCase();
+    if (s === "PLAN") {
+      document.getElementById("daily-study-plan")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (s === "DO") {
+      const top = roi.roi_rankings?.[0];
+      if (top) onNavigate(top.tab as MainTab, top.subsection);
+      else onNavigate("mock");
+    } else if (s === "CHECK") {
+      onNavigate("analytics");
+    } else {
+      onNavigate("vocab");
+    }
+  };
+
+  const pdcaActionLabel = (stage: string) => {
+    const s = stage.toUpperCase();
+    if (s === "PLAN") return "View Daily Plan →";
+    if (s === "DO") return `Start ${roi.roi_rankings?.[0]?.label || "Top Drill"} →`;
+    if (s === "CHECK") return "Open Score Analytics →";
+    return "Open Mistakes & SRS →";
+  };
+
   return (
     <div className="space-y-6">
       {/* Dismissible First-Visit Demo & Best Practices Banner */}
@@ -126,7 +149,9 @@ export function DashboardPanel({
             <h1 className="mt-1 text-xl font-bold text-slate-900">
               Next Level Target: {roi.milestone.current_score} → {roi.milestone.next_level_target}
               <span className="ml-2 text-sm font-medium text-slate-500">
-                (Final Goal: {profile.target_score})
+                {roi.milestone.current_score >= profile.target_score
+                  ? `(Goal ${profile.target_score} Reached · Stretch Target)`
+                  : `(Final Goal: ${profile.target_score})`}
               </span>
             </h1>
             <p className="mt-1 text-sm text-slate-600">
@@ -205,24 +230,31 @@ export function DashboardPanel({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           {roi.pdca_steps.map((step, i) => (
-            <div
+            <button
               key={step.stage}
-              className={`rounded-lg border p-3 ${
+              type="button"
+              onClick={() => handlePdcaStepClick(step.stage)}
+              className={`flex flex-col justify-between text-left rounded-lg border p-3 transition hover:border-indigo-500 hover:shadow-sm cursor-pointer ${
                 step.active
                   ? "border-indigo-500 bg-indigo-50/70"
-                  : "border-slate-200 bg-slate-50/50"
+                  : "border-slate-200 bg-slate-50/50 hover:bg-indigo-50/30"
               }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-indigo-700">
-                  {i + 1}. {step.title}
-                </span>
-                {step.active && (
-                  <span className="h-2 w-2 rounded-full bg-indigo-600" />
-                )}
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-indigo-700">
+                    {i + 1}. {step.title}
+                  </span>
+                  {step.active && (
+                    <span className="h-2 w-2 rounded-full bg-indigo-600" />
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">{step.summary}</p>
               </div>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">{step.summary}</p>
-            </div>
+              <span className="mt-2 inline-flex items-center text-[11px] font-semibold text-indigo-600">
+                {pdcaActionLabel(step.stage)}
+              </span>
+            </button>
           ))}
         </div>
       </div>
@@ -309,7 +341,7 @@ export function DashboardPanel({
       </div>
 
       {/* Daily Plan + Target-Date Roadmap */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div id="daily-study-plan" className="grid grid-cols-1 lg:grid-cols-3 gap-5 scroll-mt-4">
         <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-bold uppercase tracking-wide text-slate-800 flex items-center gap-2">

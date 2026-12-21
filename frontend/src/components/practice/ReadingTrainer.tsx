@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { BookOpen, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
@@ -38,6 +38,81 @@ export function ReadingTrainer({
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
   const [highlighted, setHighlighted] = useState("");
   const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
+  const [answersHydrated, setAnswersHydrated] = useState(false);
+  const [pointHydrated, setPointHydrated] = useState(false);
+
+  const pointStorageKey = `exam4cet6wai_reading_point_${examId}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(pointStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sub?: string; passageIdx?: number };
+        if (
+          !initialSubsection &&
+          (parsed.sub === "reading_c_careful" ||
+            parsed.sub === "reading_b_matching" ||
+            parsed.sub === "reading_a_banked_cloze")
+        ) {
+          setSub(parsed.sub);
+        }
+        if (typeof parsed.passageIdx === "number" && parsed.passageIdx >= 0) {
+          setPassageIdx(parsed.passageIdx);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setPointHydrated(true);
+    }
+  }, [pointStorageKey, initialSubsection]);
+
+  useEffect(() => {
+    if (!pointHydrated) return;
+    try {
+      window.localStorage.setItem(pointStorageKey, JSON.stringify({ sub, passageIdx }));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pointHydrated, pointStorageKey, sub, passageIdx]);
+
+  const activeAnswerExamId = similarItem ? similarItem.exam_id : examId;
+
+  useEffect(() => {
+    let active = true;
+    setAnswersHydrated(false);
+    api
+      .getSavedAnswers("reading", activeAnswerExamId, sub)
+      .then((res) => {
+        if (!active) return;
+        const saved = res.saved?.answers?.mcqAnswers;
+        if (saved && typeof saved === "object") {
+          setAnswers(saved);
+        }
+        setAnswersHydrated(true);
+      })
+      .catch(() => {
+        if (active) setAnswersHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeAnswerExamId, sub]);
+
+  useEffect(() => {
+    if (!answersHydrated || Object.keys(answers).length === 0) return;
+    const id = window.setTimeout(() => {
+      api
+        .saveAnswers({
+          scope: "reading",
+          exam_id: activeAnswerExamId,
+          subsection: sub,
+          answers: { mcqAnswers: answers },
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [answersHydrated, activeAnswerExamId, sub, answers]);
 
   const captureSelection = () => {
     if (typeof window === "undefined") return;
@@ -271,12 +346,15 @@ export function ReadingTrainer({
 
       {/* Reading B: Paragraph Matching */}
       {sub === "reading_b_matching" && readingB && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+        <div className="space-y-4">
           <div
             onMouseUp={captureSelection}
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm max-h-[600px] overflow-y-auto space-y-3"
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm max-h-[360px] overflow-y-auto space-y-3"
           >
-            <h3 className="text-sm font-bold text-slate-900">{readingB.title}</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">{readingB.title}</h3>
+              <span className="text-[11px] text-slate-400">Scroll paragraphs independently</span>
+            </div>
             {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
             {(readingB.paragraphs || []).map((p: any) => (
               <p key={p.label} className="text-xs leading-6 text-slate-700">
@@ -289,41 +367,49 @@ export function ReadingTrainer({
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-            {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-            {(readingB.questions || []).map((q: any) => {
-              const fb = feedback[q.number];
-              return (
-                <div key={q.number} className="rounded-lg border border-slate-200 p-3 space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs text-slate-800">
-                      <strong>Q{q.number}.</strong> {q.statement}
-                    </p>
-                    <select
-                      value={answers[String(q.number)] || ""}
-                      onChange={(e) => setAnswers((p) => ({ ...p, [String(q.number)]: e.target.value }))}
-                      className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold"
-                    >
-                      <option value="">--</option>
-                      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                      {(readingB.paragraphs || []).map((p: any) => (
-                        <option key={p.label} value={p.label}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {fb && (
-                    <div
-                      className={`rounded p-1.5 text-[11px] ${
-                        fb.is_correct ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"
-                      }`}
-                    >
-                      {fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`} — {fb.explanation}
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Matching Questions ({(readingB.questions || []).length})
+              </span>
+              <span className="text-[11px] text-slate-400">Scroll questions independently</span>
+            </div>
+            <div className="max-h-[320px] overflow-y-auto pr-1 space-y-2.5">
+              {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+              {(readingB.questions || []).map((q: any) => {
+                const fb = feedback[q.number];
+                return (
+                  <div key={q.number} className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs text-slate-800">
+                        <strong>Q{q.number}.</strong> {q.statement}
+                      </p>
+                      <select
+                        value={answers[String(q.number)] || ""}
+                        onChange={(e) => setAnswers((p) => ({ ...p, [String(q.number)]: e.target.value }))}
+                        className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold"
+                      >
+                        <option value="">--</option>
+                        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                        {(readingB.paragraphs || []).map((p: any) => (
+                          <option key={p.label} value={p.label}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                    {fb && (
+                      <div
+                        className={`rounded p-1.5 text-[11px] ${
+                          fb.is_correct ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"
+                        }`}
+                      >
+                        {fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`} — {fb.explanation}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             <button
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               onClick={() => handleSubmit((readingB.questions || []).map((q: any) => q.number))}

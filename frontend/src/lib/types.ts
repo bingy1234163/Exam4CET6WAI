@@ -97,8 +97,8 @@ export interface MockExamReport {
       accuracy_pct: number;
     }[];
     error_tags: { error_type: string; count: number }[];
-    writing_rubric: RubricResult;
-    translation_rubric: RubricResult;
+    writing_rubric?: RubricResult;
+    translation_rubric?: RubricResult;
   };
   priority: RoiRanking[];
   suggested_materials: PdcaRoiResponse["selected_materials"];
@@ -315,4 +315,200 @@ export interface SimilarPracticeResponse {
   pool_cycled: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   payload: any;
+}
+
+export interface MockHistoryItem {
+  attempt_id: string;
+  exam_id: string;
+  created_at: string;
+  date: string;
+  total_score: number;
+  duration_sec: number;
+  sim_mode: string;
+  writing: number;
+  listening: number;
+  reading: number;
+  translation: number;
+}
+
+export interface AttemptDetail {
+  attempt_id: string;
+  exam_id: string;
+  mode: string;
+  section: string;
+  total_score_710: number;
+  duration_sec: number;
+  created_at: string;
+  section_scores: {
+    writing: number;
+    listening: number;
+    reading: number;
+    translation: number;
+  };
+  subsections: { subsection: string; accuracy_pct: number }[];
+  feedback_summary: Record<string, unknown>;
+  report: MockExamReport | null;
+  mistakes: MistakeItem[];
+  suggested_chat_prompt: string;
+}
+
+export type UserRole = "guest" | "student" | "teacher" | "admin";
+
+export interface OAuthIdentity {
+  id: string;
+  provider: "wechat" | "google" | "github" | string;
+  provider_user_id: string;
+  display_name: string;
+  avatar_url: string;
+  linked_at: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: UserRole;
+  permissions: string[];
+  is_active: boolean;
+  is_guest: boolean;
+  authenticated: boolean;
+  has_password: boolean;
+  avatar_url: string;
+  target_score: number;
+  exam_date: string;
+  avg_daily_minutes: number;
+  estimated_score: number;
+  chat_retention_days: number;
+  connected_providers: OAuthIdentity[];
+  created_at: string;
+}
+
+export interface OAuthProviderInfo {
+  provider: "wechat" | "google" | "github";
+  label: string;
+  configured: boolean;
+  sandbox_available: boolean;
+  requires_https_domain: boolean;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: UserRole;
+  permissions: string[];
+  is_active: boolean;
+  estimated_score: number;
+  target_score: number;
+  providers: string[];
+  created_at: string;
+}
+
+export type IssueReportType = "bug" | "er" | "ux" | "content" | "performance" | "security";
+export type IssueImpact = "critical" | "high" | "medium" | "low";
+export type IssuePriority = "P0" | "P1" | "P2" | "P3";
+export type IssueStatus =
+  | "new"
+  | "triaged"
+  | "fixing"
+  | "pr_ready"
+  | "approved_deploy"
+  | "deployed"
+  | "rejected";
+
+export interface IssueReport {
+  id: string;
+  user_id: string;
+  reporter_name: string;
+  reporter_role: string;
+  title: string;
+  description: string;
+  report_type: IssueReportType;
+  impact: IssueImpact;
+  priority: IssuePriority;
+  status: IssueStatus;
+  active_tab: string;
+  device_class: string;
+  triage_reason: string;
+  pr_url: string;
+  deploy_approved_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationLogEntry {
+  id: string;
+  report_id: string;
+  event_type: string;
+  channel: string;
+  status: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface NotificationSettings {
+  slack_enabled: boolean;
+  slack_webhook_url: string;
+  wechat_enabled: boolean;
+  wechat_webhook_url: string;
+  email_enabled: boolean;
+  email_recipients: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_user: string;
+  smtp_password: string;
+  has_smtp_password: boolean;
+  smtp_from: string;
+  mobile_enabled: boolean;
+  mobile_webhook_url: string;
+  notify_on_p0_p1: boolean;
+  notify_on_pr_ready: boolean;
+  updated_at: string;
+  recent_logs: NotificationLogEntry[];
+}
+
+export interface PaymentPlan {
+  id: "free" | "pro_monthly" | "pro_season" | "pro_yearly";
+  name: string;
+  price_cny: number;
+  amount_fen: number;
+  duration_days: number;
+  badge: string;
+  features: string[];
+}
+
+export interface PaymentProviderStatus {
+  provider: "wechat" | "alipay";
+  label: string;
+  configured: boolean;
+  sandbox_available: boolean;
+  requires_https_domain: boolean;
+}
+
+export interface PaymentEntitlement {
+  plan_tier: string;
+  plan_expires_at: string;
+  is_pro: boolean;
+}
+
+export interface PaymentOrder {
+  id: string;
+  out_trade_no: string;
+  user_id: string;
+  provider: "wechat" | "alipay";
+  plan_id: string;
+  plan_name: string;
+  amount_fen: number;
+  price_cny: number;
+  currency: string;
+  status: "pending" | "paid" | "failed" | "refunded" | "expired";
+  mode: "sandbox" | "live";
+  qr_code_url: string;
+  checkout_url: string;
+  provider_trade_no: string;
+  paid_at: string;
+  expires_at: string;
+  created_at: string;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -14,7 +14,7 @@ import {
 import { WholeExamFeedbackReport } from "@/components/pdca/WholeExamFeedbackReport";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
-import type { MainTab, MockExamReport } from "@/lib/types";
+import type { MainTab, MockExamReport, MockHistoryItem } from "@/lib/types";
 
 type ExamSectionKey = "writing" | "listening" | "reading" | "translation";
 
@@ -30,6 +30,9 @@ const SECTION_STEPS: {
   { key: "reading", order: 3, label: "Reading", minutes: 40, weight: "35% · 248.5 pts" },
   { key: "translation", order: 4, label: "Translation", minutes: 30, weight: "15% · 106.5 pts" },
 ];
+
+const AUDIO_LOAD_THRESHOLD_MS = 1500;
+const LAST_AUDIO_LOAD_STORAGE_KEY = "cet6_mock_audio_last_load_ms";
 
 function formatClock(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -73,6 +76,218 @@ export function SimulateExamStudio({
   const [submitting, setSubmitting] = useState(false);
   const [report, setReport] = useState<MockExamReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pastMocks, setPastMocks] = useState<MockHistoryItem[]>([]);
+  const [loadingPastId, setLoadingPastId] = useState<string | null>(null);
+  const [answersHydrated, setAnswersHydrated] = useState(false);
+  const [retentionDays, setRetentionDays] = useState<7 | 30 | 180 | 365>(30);
+  const [storageInfo, setStorageInfo] = useState<{ usedBytes: number; limitMb: number }>({
+    usedBytes: 0,
+    limitMb: 100,
+  });
+
+  const checkpointStorageKey = `exam4cet6wai_mock_checkpoint_${examId}`;
+
+  // Restore saved mock exam answers + reentry checkpoint (phase, mode, section, timer)
+  useEffect(() => {
+    let active = true;
+    try {
+      const localRaw = window.localStorage.getItem(checkpointStorageKey);
+      if (localRaw) {
+        const cp = JSON.parse(localRaw) as {
+          phase?: "setup" | "running" | "report";
+          mode?: "timed" | "flexible";
+          step?: ExamSectionKey;
+          elapsedSec?: number;
+          sectionRemainingSec?: number;
+        };
+        if (cp.mode === "timed" || cp.mode === "flexible") setMode(cp.mode);
+        if (cp.step && SECTION_STEPS.some((s) => s.key === cp.step)) setStep(cp.step);
+        if (typeof cp.elapsedSec === "number" && cp.elapsedSec >= 0) setElapsedSec(cp.elapsedSec);
+        if (typeof cp.sectionRemainingSec === "number" && cp.sectionRemainingSec > 0) {
+          setSectionRemainingSec(cp.sectionRemainingSec);
+        }
+        if (cp.phase === "running") setPhase("running");
+      }
+    } catch {
+      // ignore local storage errors
+    }
+    api
+      .getAnswerSettings()
+      .then((s) => {
+        if (!active) return;
+        setRetentionDays(s.answer_retention_days);
+        setStorageInfo({ usedBytes: s.estimated_bytes, limitMb: s.storage_limit_mb });
+      })
+      .catch(() => {});
+    api
+      .getSavedAnswers("mock", examId, "")
+      .then((res) => {
+        if (!active) return;
+        const saved = res.saved?.answers;
+        if (saved) {
+          if (saved.mcqAnswers && typeof saved.mcqAnswers === "object") setMcqAnswers(saved.mcqAnswers);
+          if (typeof saved.essay === "string") setEssay(saved.essay);
+          if (typeof saved.translation === "string") setTranslation(saved.translation);
+          const cp = saved._checkpoint;
+          if (cp && typeof cp === "object") {
+            if (cp.mode === "timed" || cp.mode === "flexible") setMode(cp.mode);
+            if (cp.step && SECTION_STEPS.some((s) => s.key === cp.step)) setStep(cp.step);
+            if (typeof cp.elapsedSec === "number" && cp.elapsedSec >= 0) setElapsedSec(cp.elapsedSec);
+            if (typeof cp.sectionRemainingSec === "number" && cp.sectionRemainingSec > 0) {
+              setSectionRemainingSec(cp.sectionRemainingSec);
+            }
+            if (cp.phase === "running") setPhase("running");
+          }
+        }
+        setAnswersHydrated(true);
+      })
+      .catch(() => {
+        if (active) setAnswersHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [examId, checkpointStorageKey]);
+
+  // Persist local reentry checkpoint immediately on phase/mode/step/timer changes
+  useEffect(() => {
+    if (!answersHydrated) return;
+    try {
+      window.localStorage.setItem(
+        checkpointStorageKey,
+        JSON.stringify({
+          phase: phase === "report" ? "setup" : phase,
+          mode,
+          step,
+          elapsedSec,
+          sectionRemainingSec,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [answersHydrated, checkpointStorageKey, phase, mode, step, elapsedSec, sectionRemainingSec]);
+
+  // Debounced auto-save mock answers + checkpoint to backend (kept until expired; never auto-cleared on submit)
+  useEffect(() => {
+    if (!answersHydrated) return;
+    if (phase !== "running" && Object.keys(mcqAnswers).length === 0 && !essay.trim() && !translation.trim()) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      api
+        .saveAnswers({
+          scope: "mock",
+          exam_id: examId,
+          subsection: "",
+          answers: {
+            mcqAnswers,
+            essay,
+            translation,
+            _checkpoint: {
+              phase: phase === "report" ? "setup" : phase,
+              mode,
+              step,
+              elapsedSec,
+              sectionRemainingSec,
+            },
+          },
+        })
+        .then((res) => {
+          setStorageInfo((prev) => ({ ...prev, usedBytes: res.estimated_bytes }));
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [answersHydrated, examId, mcqAnswers, essay, translation, phase, mode, step, elapsedSec, sectionRemainingSec]);
+
+  const handleRetentionChange = async (days: 7 | 30 | 180 | 365) => {
+    setRetentionDays(days);
+    try {
+      const updated = await api.updateAnswerSettings({ answer_retention_days: days });
+      setStorageInfo({ usedBytes: updated.estimated_bytes, limitMb: updated.storage_limit_mb });
+    } catch {
+      // ignore
+    }
+  };
+
+  // Adaptive audio loading progress indicator (default off; enabled only when last measured load >= threshold)
+  const [lastAudioLoadMs, setLastAudioLoadMs] = useState<number>(0);
+  const [showAudioProgress, setShowAudioProgress] = useState<boolean>(false);
+  const [audioLoadElapsedMs, setAudioLoadElapsedMs] = useState<number>(0);
+  const audioLoadStartRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(LAST_AUDIO_LOAD_STORAGE_KEY) || "0");
+      if (Number.isFinite(saved) && saved > 0) {
+        setLastAudioLoadMs(saved);
+        setShowAudioProgress(saved >= AUDIO_LOAD_THRESHOLD_MS);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const isMockAudioLoading =
+    audio.isLoading && Boolean(audio.activeSource?.startsWith("mock-listen-"));
+
+  useEffect(() => {
+    if (isMockAudioLoading) {
+      if (audioLoadStartRef.current === null) {
+        audioLoadStartRef.current = performance.now();
+        setAudioLoadElapsedMs(0);
+      }
+      const timer = window.setInterval(() => {
+        if (audioLoadStartRef.current !== null) {
+          setAudioLoadElapsedMs(Math.round(performance.now() - audioLoadStartRef.current));
+        }
+      }, 100);
+      return () => window.clearInterval(timer);
+    }
+
+    if (audioLoadStartRef.current !== null) {
+      const elapsed = Math.round(performance.now() - audioLoadStartRef.current);
+      audioLoadStartRef.current = null;
+      setAudioLoadElapsedMs(0);
+      setLastAudioLoadMs(elapsed);
+      setShowAudioProgress(elapsed >= AUDIO_LOAD_THRESHOLD_MS);
+      try {
+        window.localStorage.setItem(LAST_AUDIO_LOAD_STORAGE_KEY, String(elapsed));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [isMockAudioLoading]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getMockHistory()
+      .then((res) => {
+        if (active) setPastMocks(res.attempts || []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [phase]);
+
+  const openPastReport = async (attemptId: string) => {
+    setLoadingPastId(attemptId);
+    setError(null);
+    try {
+      const detail = await api.getAttemptDetail(attemptId);
+      if (detail.report) {
+        setReport(detail.report);
+        setPhase("report");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load past simulated exam report.");
+    } finally {
+      setLoadingPastId(null);
+    }
+  };
 
   const listeningItems = useMemo(() => {
     const l = sections?.listening || {};
@@ -240,7 +455,24 @@ export function SimulateExamStudio({
             </button>
           </div>
 
-          <div className="pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span className="font-semibold text-slate-700">Answer Retention:</span>
+              <select
+                value={retentionDays}
+                onChange={(e) => void handleRetentionChange(Number(e.target.value) as 7 | 30 | 180 | 365)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+              >
+                <option value={7}>1 Week</option>
+                <option value={30}>1 Month</option>
+                <option value={180}>6 Months</option>
+                <option value={365}>1 Year</option>
+              </select>
+              <span className="text-[11px] text-slate-500">
+                Kept for back-check until expired · {(storageInfo.usedBytes / 1024).toFixed(1)} KB /{" "}
+                {storageInfo.limitMb} MB
+              </span>
+            </div>
             <button
               type="button"
               onClick={startExam}
@@ -251,6 +483,50 @@ export function SimulateExamStudio({
             </button>
           </div>
         </div>
+
+        {pastMocks.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">
+                Past Simulated Exams ({pastMocks.length})
+              </h2>
+              <span className="text-xs text-slate-500">
+                Click any result to reopen its full 5-part PDCA report
+              </span>
+            </div>
+            <div className="space-y-2">
+              {pastMocks.map((m) => (
+                <button
+                  key={m.attempt_id}
+                  type="button"
+                  disabled={loadingPastId === m.attempt_id}
+                  onClick={() => void openPastReport(m.attempt_id)}
+                  className="w-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3.5 py-2.5 text-left text-xs hover:border-indigo-400 hover:bg-indigo-50/30 transition disabled:opacity-50"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-md bg-emerald-600 px-2 py-0.5 font-bold text-white">
+                      {m.total_score}/710
+                    </span>
+                    <span className="font-semibold text-slate-800">{m.date}</span>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 uppercase text-[10px] text-slate-600">
+                      {m.sim_mode}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-slate-600">
+                    <span>W {m.writing}</span>
+                    <span>L {m.listening}</span>
+                    <span>R {m.reading}</span>
+                    <span>T {m.translation}</span>
+                    <span className="font-semibold text-indigo-600">
+                      {loadingPastId === m.attempt_id ? "Loading..." : "Open Report →"}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {error && <div className="text-xs text-rose-600">{error}</div>}
+          </div>
+        )}
       </div>
     );
   }
@@ -335,6 +611,14 @@ export function SimulateExamStudio({
             rows={10}
             value={essay}
             onChange={(e) => setEssay(e.target.value)}
+            onClick={(e) => {
+              if (e.detail === 3) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                el.select();
+                requestAnimationFrame(() => el.select());
+              }
+            }}
             placeholder="Write your CET-6 essay here (150–200 words)..."
             className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-indigo-500 focus:outline-none"
           />
@@ -411,6 +695,40 @@ export function SimulateExamStudio({
                     )}
                   </div>
                 </div>
+
+                {audio.activeSource === trackId &&
+                  audio.isLoading &&
+                  (showAudioProgress || audioLoadElapsedMs >= AUDIO_LOAD_THRESHOLD_MS) && (
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-indigo-800">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                          Loading listening audio…
+                        </span>
+                        <span className="tabular-nums text-indigo-600">
+                          {(audioLoadElapsedMs / 1000).toFixed(1)}s
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-indigo-100">
+                        <div
+                          className="h-full rounded-full bg-indigo-600 transition-all duration-150"
+                          style={{
+                            width: `${Math.min(
+                              92,
+                              Math.max(
+                                10,
+                                Math.round(
+                                  (audioLoadElapsedMs /
+                                    Math.max(lastAudioLoadMs, AUDIO_LOAD_THRESHOLD_MS * 3)) *
+                                    100
+                                )
+                              )
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                 <div className="space-y-3">
                   {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
@@ -522,7 +840,13 @@ export function SimulateExamStudio({
                   </p>
                 ))}
               </div>
-              <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                <span className="font-semibold text-slate-700">
+                  Matching Questions ({(readingB.questions || []).length})
+                </span>
+                <span>Scroll questions independently</span>
+              </div>
+              <div className="max-h-72 overflow-y-auto pr-1 space-y-2 rounded-lg border border-slate-200 p-2">
                 {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
                 {(readingB.questions || []).map((q: any) => {
                   const qKey = String(q.number);
@@ -559,7 +883,7 @@ export function SimulateExamStudio({
                 Section C · Careful Reading Passage {pIdx + 1} — {passage.title}
               </div>
               <div className="text-sm leading-relaxed text-slate-800 whitespace-pre-line">
-                {passage.passage}
+                {passage.text || passage.passage}
               </div>
               <div className="space-y-3">
                 {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
@@ -625,6 +949,14 @@ export function SimulateExamStudio({
             rows={8}
             value={translation}
             onChange={(e) => setTranslation(e.target.value)}
+            onClick={(e) => {
+              if (e.detail === 3) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                el.select();
+                requestAnimationFrame(() => el.select());
+              }
+            }}
             placeholder="Write your English translation here..."
             className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-indigo-500 focus:outline-none"
           />

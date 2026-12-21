@@ -170,3 +170,203 @@ def get_drilldown(
             + " and give me a 3-minute micro-drill."
         ),
     }
+
+
+def list_mock_history(
+    conn: sqlite3.Connection,
+    user_id: str = "default-user",
+    limit: int = 20,
+) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, exam_id, total_score_710, section_scores_json, duration_sec, answers_json, created_at
+        FROM attempts
+        WHERE user_id = ? AND mode = 'full_mock'
+        ORDER BY created_at DESC
+        LIMIT ?
+        """,
+        (user_id, limit),
+    ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        sec = json.loads(r["section_scores_json"] or "{}")
+        ans = json.loads(r["answers_json"] or "{}")
+        out.append(
+            {
+                "attempt_id": r["id"],
+                "exam_id": r["exam_id"],
+                "created_at": r["created_at"],
+                "date": r["created_at"][:10],
+                "total_score": int(r["total_score_710"]),
+                "duration_sec": int(r["duration_sec"] or 0),
+                "sim_mode": ans.get("mode", "timed"),
+                "writing": round(float(sec.get("writing", 0.0)), 1),
+                "listening": round(float(sec.get("listening", 0.0)), 1),
+                "reading": round(float(sec.get("reading", 0.0)), 1),
+                "translation": round(float(sec.get("translation", 0.0)), 1),
+            }
+        )
+    return out
+
+
+def get_attempt_detail(
+    conn: sqlite3.Connection,
+    attempt_id: str,
+    user_id: str = "default-user",
+) -> Dict[str, Any]:
+    """Return full drilldown detail for a recorded attempt (including saved 5-part report for full_mock)."""
+    from .pdca_roi import (
+        CET6_SECTION_MAX,
+        SUBSECTION_METHODOLOGIES,
+        SUBSECTION_WEIGHTS,
+        compute_section_targets,
+        get_roi_recommendation,
+    )
+
+    row = conn.execute(
+        "SELECT * FROM attempts WHERE id = ? AND user_id = ?",
+        (attempt_id, user_id),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Attempt '{attempt_id}' not found")
+
+    sec_scores = json.loads(row["section_scores_json"] or "{}")
+    answers = json.loads(row["answers_json"] or "{}")
+    feedback = json.loads(row["feedback_json"] or "{}")
+    mode = row["mode"]
+    section = row["section"]
+    total_710 = int(row["total_score_710"])
+
+    # Fetch related mistakes for drilldown
+    m_query = "SELECT * FROM mistakes WHERE user_id = ?"
+    m_params: List[Any] = [user_id]
+    if section and section != "all":
+        m_query += " AND section = ?"
+        m_params.append(section)
+    elif row["exam_id"]:
+        m_query += " AND exam_id = ?"
+        m_params.append(row["exam_id"])
+    m_query += " ORDER BY mastered ASC, created_at DESC LIMIT 30"
+    m_rows = conn.execute(m_query, m_params).fetchall()
+    mistakes = [
+        {
+            "id": mr["id"],
+            "exam_id": mr["exam_id"],
+            "section": mr["section"],
+            "subsection": mr["subsection"],
+            "question_number": mr["question_number"],
+            "prompt_snippet": mr["prompt_snippet"],
+            "user_answer": mr["user_answer"],
+            "correct_answer": mr["correct_answer"],
+            "error_type": mr["error_type"],
+            "explanation": mr["explanation"],
+            "audio_ref": json.loads(mr["audio_ref_json"] or "{}"),
+            "consecutive_correct": mr["consecutive_correct"],
+            "mastered": bool(mr["mastered"]),
+        }
+        for mr in m_rows
+    ]
+
+    report: Optional[Dict[str, Any]] = None
+    if mode == "full_mock":
+        if isinstance(feedback, dict) and "analysis" in feedback and "priority" in feedback:
+            report = feedback
+        else:
+            # Backward-compatible synthesis for full_mock rows saved before full report persistence
+            exam_row = conn.execute("SELECT title FROM exams WHERE id = ?", (row["exam_id"],)).fetchone()
+            exam_title = exam_row["title"] if exam_row else row["exam_id"]
+            roi = get_roi_recommendation(conn, user_id=user_id)
+            milestone = roi["milestone"]
+            sec_targets = compute_section_targets(milestone["next_level_target"])
+            subs_map = sec_scores.get("subsections", {})
+            err_tags = sec_scores.get("error_tags", {})
+            report = {
+                "attempt_id": row["id"],
+                "exam_id": row["exam_id"],
+                "exam_title": exam_title,
+                "mode": answers.get("mode", "timed"),
+                "duration_sec": int(row["duration_sec"] or 0),
+                "created_at": row["created_at"],
+                "analysis": {
+                    "total_score": total_710,
+                    "previous_total": total_710,
+                    "delta_vs_previous": 0,
+                    "answered_mcq": int(answers.get("mcq_count", 0)),
+                    "total_mcq": 55,
+                    "missed_logged": int(feedback.get("missed_logged", len(mistakes))),
+                    "section_breakdown": [
+                        {
+                            "section": sec,
+                            "label": sec.capitalize(),
+                            "score": round(float(sec_scores.get(sec, 0.0)), 1),
+                            "max_score": CET6_SECTION_MAX[sec],
+                            "target": sec_targets[sec],
+                            "gap_to_target": max(0.0, round(sec_targets[sec] - float(sec_scores.get(sec, 0.0)), 1)),
+                            "accuracy_pct": round((float(sec_scores.get(sec, 0.0)) / CET6_SECTION_MAX[sec]) * 100, 1),
+                        }
+                        for sec in ("writing", "listening", "reading", "translation")
+                    ],
+                    "subsection_breakdown": [
+                        {
+                            "key": key,
+                            "label": SUBSECTION_WEIGHTS[key]["label"],
+                            "tab": SUBSECTION_WEIGHTS[key]["tab"],
+                            "subsection": SUBSECTION_WEIGHTS[key]["subsection"],
+                            "weight_pct": int(SUBSECTION_WEIGHTS[key]["weight"] * 100),
+                            "correct": None,
+                            "total": None,
+                            "accuracy_pct": (
+                                round(float(subs_map[key]) * 100, 1)
+                                if key in subs_map
+                                else round((float(sec_scores.get(key, 0.0)) / 106.5) * 100, 1)
+                            ),
+                        }
+                        for key in SUBSECTION_WEIGHTS
+                    ],
+                    "error_tags": [
+                        {"error_type": k, "count": v}
+                        for k, v in sorted(err_tags.items(), key=lambda item: -item[1])
+                    ],
+                },
+                "priority": roi["roi_rankings"],
+                "suggested_materials": roi["selected_materials"],
+                "methodologies": [
+                    {
+                        "key": r["key"],
+                        "label": r["label"],
+                        "tab": r["tab"],
+                        "subsection": r["subsection"],
+                        "expected_gain_pts": r["expected_gain_pts"],
+                        "methodology": SUBSECTION_METHODOLOGIES.get(r["key"], {}),
+                    }
+                    for r in roi["roi_rankings"][:3]
+                ],
+                "target": {"milestone": milestone, "section_targets": sec_targets},
+            }
+
+    return {
+        "attempt_id": row["id"],
+        "exam_id": row["exam_id"],
+        "mode": mode,
+        "section": section,
+        "total_score_710": total_710,
+        "duration_sec": int(row["duration_sec"] or 0),
+        "created_at": row["created_at"],
+        "section_scores": {
+            "writing": round(float(sec_scores.get("writing", 0.0)), 1),
+            "listening": round(float(sec_scores.get("listening", 0.0)), 1),
+            "reading": round(float(sec_scores.get("reading", 0.0)), 1),
+            "translation": round(float(sec_scores.get("translation", 0.0)), 1),
+        },
+        "subsections": [
+            {"subsection": k, "accuracy_pct": round(float(v) * 100, 1)}
+            for k, v in sec_scores.get("subsections", {}).items()
+        ],
+        "feedback_summary": feedback if mode != "full_mock" else {"missed_logged": len(mistakes)},
+        "report": report,
+        "mistakes": mistakes,
+        "suggested_chat_prompt": (
+            f"Review my {mode.replace('_', ' ')} attempt ({total_710}/710 on {row['created_at'][:10]}) "
+            f"and tell me the top 2 weaknesses to fix next."
+        ),
+    }

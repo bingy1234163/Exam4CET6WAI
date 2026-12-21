@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Headphones, Loader2, MessageSquare, Pause, Play, Repeat, Square, Users, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
@@ -93,6 +93,81 @@ export function ListeningStudio({
   const [scoreBanner, setScoreBanner] = useState<string>("");
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
   const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
+  const [answersHydrated, setAnswersHydrated] = useState(false);
+  const [pointHydrated, setPointHydrated] = useState(false);
+
+  const pointStorageKey = `exam4cet6wai_listening_point_${examId}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(pointStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sub?: string; itemIdx?: number };
+        if (
+          !initialSubsection &&
+          (parsed.sub === "lectures" ||
+            parsed.sub === "long_conversations" ||
+            parsed.sub === "passages")
+        ) {
+          setSub(parsed.sub);
+        }
+        if (typeof parsed.itemIdx === "number" && parsed.itemIdx >= 0) {
+          setItemIdx(parsed.itemIdx);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setPointHydrated(true);
+    }
+  }, [pointStorageKey, initialSubsection]);
+
+  useEffect(() => {
+    if (!pointHydrated) return;
+    try {
+      window.localStorage.setItem(pointStorageKey, JSON.stringify({ sub, itemIdx }));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pointHydrated, pointStorageKey, sub, itemIdx]);
+
+  const activeAnswerExamId = similarItem ? similarItem.exam_id : examId;
+
+  useEffect(() => {
+    let active = true;
+    setAnswersHydrated(false);
+    api
+      .getSavedAnswers("listening", activeAnswerExamId, sub)
+      .then((res) => {
+        if (!active) return;
+        const saved = res.saved?.answers?.mcqAnswers;
+        if (saved && typeof saved === "object") {
+          setAnswers(saved);
+        }
+        setAnswersHydrated(true);
+      })
+      .catch(() => {
+        if (active) setAnswersHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeAnswerExamId, sub]);
+
+  useEffect(() => {
+    if (!answersHydrated || Object.keys(answers).length === 0) return;
+    const id = window.setTimeout(() => {
+      api
+        .saveAnswers({
+          scope: "listening",
+          exam_id: activeAnswerExamId,
+          subsection: sub,
+          answers: { mcqAnswers: answers },
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [answersHydrated, activeAnswerExamId, sub, answers]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const items: any[] = listeningData?.[sub] || [];
