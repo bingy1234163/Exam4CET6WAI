@@ -374,6 +374,17 @@ def _today_utc() -> str:
 
 def get_ai_coach_quota(conn: sqlite3.Connection, user_id: str) -> Dict[str, Any]:
     ent = get_user_entitlement(conn, user_id)
+    limit_sec = FREE_AI_COACH_DAILY_LIMIT_SEC
+    cfg_row = conn.execute(
+        "SELECT value_json FROM app_config WHERE key = 'free_ai_coach_daily_minutes'"
+    ).fetchone()
+    if cfg_row:
+        try:
+            mins = int(json.loads(cfg_row["value_json"]))
+            if mins > 0:
+                limit_sec = mins * 60
+        except Exception:
+            pass
     today = _today_utc()
     row = conn.execute(
         "SELECT used_seconds FROM chat_daily_usage WHERE user_id = ? AND usage_date = ?",
@@ -391,12 +402,12 @@ def get_ai_coach_quota(conn: sqlite3.Connection, user_id: str) -> Dict[str, Any]
             "exceeded": False,
             "usage_date": today,
         }
-    remaining = max(0, FREE_AI_COACH_DAILY_LIMIT_SEC - used_sec)
+    remaining = max(0, limit_sec - used_sec)
     return {
         "is_pro": False,
         "plan_tier": "free",
         "unlimited": False,
-        "limit_seconds": FREE_AI_COACH_DAILY_LIMIT_SEC,
+        "limit_seconds": limit_sec,
         "used_seconds": used_sec,
         "remaining_seconds": remaining,
         "exceeded": remaining <= 0,

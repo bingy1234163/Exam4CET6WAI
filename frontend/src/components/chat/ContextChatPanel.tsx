@@ -366,7 +366,7 @@ export function ContextChatPanel({
               }}
               className="rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700 disabled:bg-emerald-600"
             >
-              {isSaved ? "Saved to SRS" : "+ Save to SRS"}
+              {isSaved ? "Added to Flashcard" : "+ Add to Flashcard"}
             </button>
           </div>
           <p className="italic text-slate-700">&ldquo;{p.source_sentence}&rdquo;</p>

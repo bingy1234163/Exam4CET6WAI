@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { BookOpen, Sparkles } from "lucide-react";
+import { BookOpen, Loader2, Pause, Play, Sparkles, Square, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
 import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
+import { useAudioCoordinator } from "@/lib/audio";
 import type { ChatContextPayload, SimilarPracticeResponse } from "@/lib/types";
 
 interface Props {
@@ -24,15 +25,24 @@ export function ReadingTrainer({
   onAskChat,
   onSubmitted,
 }: Props) {
-  const [sub, setSub] = useState<"reading_c_careful" | "reading_b_matching" | "reading_a_banked_cloze">(
-    initialSubsection === "reading_a_banked_cloze" || initialSubsection === "reading_b_matching"
+  const [sub, setSub] = useState<"reading_a_banked_cloze" | "reading_b_matching" | "reading_c_careful">(
+    initialSubsection === "reading_b_matching" || initialSubsection === "reading_c_careful"
       ? initialSubsection
-      : "reading_c_careful"
+      : "reading_a_banked_cloze"
   );
   const [passageIdx, setPassageIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<
-    Record<number, { is_correct: boolean; correct_answer: string; explanation: string }>
+    Record<
+      number,
+      {
+        is_correct: boolean;
+        correct_answer: string;
+        explanation: string;
+        key_phrase?: string;
+        search_strategy?: string;
+      }
+    >
   >({});
   const [scoreBanner, setScoreBanner] = useState("");
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
@@ -40,6 +50,8 @@ export function ReadingTrainer({
   const [similarItem, setSimilarItem] = useState<SimilarPracticeResponse | null>(null);
   const [answersHydrated, setAnswersHydrated] = useState(false);
   const [pointHydrated, setPointHydrated] = useState(false);
+  const audio = useAudioCoordinator();
+  const [rate, setRate] = useState(1.0);
 
   const pointStorageKey = `exam4cet6wai_reading_point_${examId}`;
 
@@ -133,7 +145,16 @@ export function ReadingTrainer({
       answers: subset,
       duration_sec: 360,
     });
-    const map: Record<number, { is_correct: boolean; correct_answer: string; explanation: string }> = {};
+    const map: Record<
+      number,
+      {
+        is_correct: boolean;
+        correct_answer: string;
+        explanation: string;
+        key_phrase?: string;
+        search_strategy?: string;
+      }
+    > = {};
     for (const r of res.results) map[r.question_number] = r;
     setFeedback(map);
     setScoreBanner(
@@ -148,6 +169,8 @@ export function ReadingTrainer({
     similarItem && sub === "reading_c_careful"
       ? similarItem.payload
       : carefulPassages[passageIdx] || carefulPassages[0];
+  const activeCarefulText: string =
+    activeCareful?.text || activeCareful?.passage || activeCareful?.content || "";
   const readingB =
     similarItem && sub === "reading_b_matching"
       ? similarItem.payload
@@ -156,6 +179,49 @@ export function ReadingTrainer({
     similarItem && sub === "reading_a_banked_cloze"
       ? similarItem.payload
       : sections?.reading_a_banked_cloze;
+  const readingAText: string =
+    readingA?.passage || readingA?.text || readingA?.content || "";
+
+  const readingBFullText: string = (readingB?.paragraphs || [])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .map((p: any) => `Paragraph ${p.label}. ${p.text || ""}`)
+    .join("\n\n");
+
+  const cleanTextForTts = (raw: string) =>
+    raw.replace(/_{2,}\s*\(?(\d+)\)?\s*_{2,}/g, " blank $1 ").replace(/\s+/g, " ").trim();
+
+  const activePassageAudioSource = `reading:${activeAnswerExamId}:${sub}:${passageIdx}`;
+  const activePassageText =
+    sub === "reading_c_careful"
+      ? activeCarefulText
+      : sub === "reading_b_matching"
+        ? readingBFullText
+        : readingAText;
+
+  const isReadingAudioActive =
+    Boolean(audio.activeSource?.startsWith("reading:")) &&
+    (audio.isPlaying || audio.isPaused || audio.isLoading);
+
+  const isThisPassageActive =
+    audio.activeSource === activePassageAudioSource &&
+    (audio.isPlaying || audio.isPaused || audio.isLoading);
+
+  const playReadingText = (sourceId: string, text: string) => {
+    const cleaned = cleanTextForTts(text);
+    if (!cleaned) return;
+    if (audio.activeSource === sourceId && (audio.isPlaying || audio.isPaused)) {
+      audio.togglePause();
+      return;
+    }
+    audio.speak(sourceId, cleaned, { rate, voicePreset: audio.voicePreset });
+  };
+
+  const formatAudioTime = (sec: number) => {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s < 10 ? "0" : ""}${s}`;
+  };
 
   return (
     <div className="space-y-5">
@@ -199,9 +265,9 @@ export function ReadingTrainer({
         <div className="flex flex-wrap gap-2">
           {(
             [
-              ["reading_c_careful", "Reading C · Careful Reading (20%)"],
-              ["reading_b_matching", "Reading B · Paragraph Matching (10%)"],
               ["reading_a_banked_cloze", "Reading A · Banked Cloze (5%)"],
+              ["reading_b_matching", "Reading B · Paragraph Matching (10%)"],
+              ["reading_c_careful", "Reading C · Careful Reading (20%)"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -225,7 +291,32 @@ export function ReadingTrainer({
 
         {highlighted && (
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => playReadingText("reading:selection", highlighted)}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 border border-indigo-300 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              {audio.activeSource === "reading:selection" && audio.isPlaying ? "Pause Selection" : "Read Selection"}
+            </button>
             <CopyButton text={highlighted} label="Copy Selection" />
+            <button
+              onClick={async () => {
+                const word = highlighted.trim().split(/\s+/).slice(0, 4).join(" ");
+                await api.saveVocab({
+                  word,
+                  meaning: "Saved from Reading highlight",
+                  source_sentence: highlighted.trim(),
+                  section: "reading",
+                  deck_id: "context",
+                });
+                setScoreBanner(`Added "${word}" to Flashcards (Exam Context Deck).`);
+                onSubmitted();
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-300 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              + Add to Flashcard
+            </button>
             <button
               onClick={() =>
                 onAskChat(`Break down this sentence and save key vocabulary: "${highlighted}"`, {
@@ -248,6 +339,105 @@ export function ReadingTrainer({
         </div>
       )}
 
+      {/* Reading Audio Read-Aloud Bar */}
+      {activePassageText && (
+        <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 px-4 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {isThisPassageActive ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={audio.isLoading}
+                    onClick={() => audio.togglePause()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {audio.isLoading ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading Audio...
+                      </>
+                    ) : audio.isPaused ? (
+                      <>
+                        <Play className="h-3.5 w-3.5" /> Resume
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="h-3.5 w-3.5" /> Pause
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audio.stop()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Square className="h-3 w-3" /> Stop
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => playReadingText(activePassageAudioSource, activePassageText)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                >
+                  <Volume2 className="h-3.5 w-3.5" /> Read Passage Aloud
+                </button>
+              )}
+
+              <select
+                value={rate}
+                aria-label="Reading playback speed"
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setRate(next);
+                  audio.setPlaybackRate(next);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+              >
+                {[0.75, 0.85, 1.0, 1.15, 1.25].map((r) => (
+                  <option key={r} value={r}>
+                    {r}x
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={audio.voicePreset}
+                aria-label="Reading voice tone"
+                onChange={(e) => audio.setVoicePreset(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+              >
+                {audio.voices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.accent} · {v.sex})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isReadingAudioActive && audio.duration > 0 && (
+              <div className="flex items-center gap-2 text-[11px] font-medium text-indigo-800">
+                <span>{formatAudioTime(audio.currentTime)}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={audio.duration}
+                  step={0.5}
+                  value={Math.min(audio.currentTime, audio.duration)}
+                  onChange={(e) => audio.seek(Number(e.target.value))}
+                  aria-label="Reading audio progress"
+                  className="w-28 accent-indigo-600"
+                />
+                <span>{formatAudioTime(audio.duration)}</span>
+              </div>
+            )}
+          </div>
+          {isReadingAudioActive && audio.error && (
+            <div className="text-[11px] text-rose-700">{audio.error}</div>
+          )}
+        </div>
+      )}
+
       {/* Reading C: Careful Reading */}
       {sub === "reading_c_careful" && activeCareful && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -261,25 +451,26 @@ export function ReadingTrainer({
                 <span>{activeCareful.title}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <CopyButton text={activeCareful.text || ""} label="Copy Passage" />
-                {carefulPassages.map((_: unknown, i: number) => (
-                  <button
-                    key={i}
-                    onClick={() => setPassageIdx(i)}
-                    className={`rounded px-2 py-0.5 text-xs font-semibold ${
-                      i === passageIdx ? "bg-indigo-100 text-indigo-800" : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    Passage {i + 1}
-                  </button>
-                ))}
+                <CopyButton text={activeCarefulText} label="Copy Passage" />
+                {!similarItem &&
+                  carefulPassages.map((_: unknown, i: number) => (
+                    <button
+                      key={i}
+                      onClick={() => setPassageIdx(i)}
+                      className={`rounded px-2 py-0.5 text-xs font-semibold ${
+                        i === passageIdx ? "bg-indigo-100 text-indigo-800" : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      Passage {i + 1}
+                    </button>
+                  ))}
               </div>
             </div>
             <p className="text-xs text-slate-400">
               Tip: Highlight any sentence to copy or trigger Highlight-to-Ask in Context Chat.
             </p>
             <div className="text-sm leading-7 text-slate-800 whitespace-pre-line select-text">
-              {activeCareful.text}
+              {activeCarefulText}
             </div>
           </div>
 
@@ -322,12 +513,24 @@ export function ReadingTrainer({
                   </div>
                   {fb && (
                     <div
-                      className={`rounded p-2 text-xs ${
+                      className={`rounded p-2.5 text-xs space-y-1.5 ${
                         fb.is_correct ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-900"
                       }`}
                     >
-                      <strong>{fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`}</strong> —{" "}
-                      {fb.explanation}
+                      <div>
+                        <strong>{fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`}</strong> —{" "}
+                        {fb.explanation}
+                      </div>
+                      {fb.key_phrase && (
+                        <div className="rounded bg-white/70 px-2 py-1 text-[11px] text-slate-800">
+                          <strong className="text-indigo-800">Key Phrase in Text:</strong> {fb.key_phrase}
+                        </div>
+                      )}
+                      {fb.search_strategy && (
+                        <div className="text-[11px] text-slate-700">
+                          <strong className="text-slate-900">Search Strategy:</strong> {fb.search_strategy}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -356,14 +559,28 @@ export function ReadingTrainer({
               <span className="text-[11px] text-slate-400">Scroll paragraphs independently</span>
             </div>
             {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-            {(readingB.paragraphs || []).map((p: any) => (
-              <p key={p.label} className="text-xs leading-6 text-slate-700">
-                <span className="inline-block rounded bg-indigo-100 px-1.5 py-0.5 font-bold text-indigo-800 mr-2">
-                  [{p.label}]
-                </span>
-                {p.text}
-              </p>
-            ))}
+            {(readingB.paragraphs || []).map((p: any) => {
+              const paraSrc = `reading:${activeAnswerExamId}:b:${p.label}`;
+              const paraPlaying = audio.activeSource === paraSrc && audio.isPlaying;
+              return (
+                <div key={p.label} className="flex items-start gap-2 text-xs leading-6 text-slate-700">
+                  <button
+                    type="button"
+                    title={`Read paragraph [${p.label}] aloud`}
+                    onClick={() => playReadingText(paraSrc, p.text || "")}
+                    className={`mt-0.5 shrink-0 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                      paraPlaying
+                        ? "bg-indigo-600 text-white"
+                        : "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"
+                    }`}
+                  >
+                    {paraPlaying ? <Pause className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
+                    [{p.label}]
+                  </button>
+                  <p className="flex-1">{p.text}</p>
+                </div>
+              );
+            })}
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
@@ -399,11 +616,23 @@ export function ReadingTrainer({
                     </div>
                     {fb && (
                       <div
-                        className={`rounded p-1.5 text-[11px] ${
+                        className={`rounded p-2 text-[11px] space-y-1 ${
                           fb.is_correct ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"
                         }`}
                       >
-                        {fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`} — {fb.explanation}
+                        <div>
+                          <strong>{fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`}</strong> — {fb.explanation}
+                        </div>
+                        {fb.key_phrase && (
+                          <div className="rounded bg-white/70 px-2 py-1 text-slate-800">
+                            <strong className="text-indigo-800">Key Phrase in Text:</strong> {fb.key_phrase}
+                          </div>
+                        )}
+                        {fb.search_strategy && (
+                          <div className="text-slate-700">
+                            <strong className="text-slate-900">Search Strategy:</strong> {fb.search_strategy}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -424,8 +653,8 @@ export function ReadingTrainer({
       {/* Reading A: Banked Cloze */}
       {sub === "reading_a_banked_cloze" && readingA && (
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-          <div onMouseUp={captureSelection} className="text-sm leading-7 text-slate-800">
-            {readingA.passage}
+          <div onMouseUp={captureSelection} className="text-sm leading-7 text-slate-800 whitespace-pre-line">
+            {readingAText}
           </div>
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
             <div className="text-xs font-bold text-slate-700 mb-2">15-Word Bank (A–O)</div>
@@ -464,6 +693,41 @@ export function ReadingTrainer({
           >
             Submit Banked Cloze
           </button>
+          {Object.keys(feedback).length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="text-xs font-bold text-slate-800">Answer Breakdown, Key Phrases &amp; Search Strategy</div>
+              {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+              {(readingA.questions || []).map((q: any) => {
+                const fb = feedback[q.number];
+                if (!fb) return null;
+                return (
+                  <div
+                    key={`ra-fb-${q.number}`}
+                    className={`rounded-lg p-2.5 text-xs space-y-1 ${
+                      fb.is_correct ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-900"
+                    }`}
+                  >
+                    <div>
+                      <strong>
+                        #{q.number} {fb.is_correct ? "Correct" : `Answer: ${fb.correct_answer}`}
+                      </strong>{" "}
+                      — {fb.explanation}
+                    </div>
+                    {fb.key_phrase && (
+                      <div className="rounded bg-white/70 px-2 py-1 text-[11px] text-slate-800">
+                        <strong className="text-indigo-800">Key Phrase in Text:</strong> {fb.key_phrase}
+                      </div>
+                    )}
+                    {fb.search_strategy && (
+                      <div className="text-[11px] text-slate-700">
+                        <strong className="text-slate-900">Search Strategy:</strong> {fb.search_strategy}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

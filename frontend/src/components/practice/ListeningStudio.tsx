@@ -88,7 +88,16 @@ export function ListeningStudio({
   const [speakerOverrides, setSpeakerOverrides] = useState<Record<string, Record<string, string>>>({});
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<
-    Record<number, { is_correct: boolean; correct_answer: string; explanation: string }>
+    Record<
+      number,
+      {
+        is_correct: boolean;
+        correct_answer: string;
+        explanation: string;
+        key_phrase?: string;
+        search_strategy?: string;
+      }
+    >
   >({});
   const [scoreBanner, setScoreBanner] = useState<string>("");
   const [pdcaRefresh, setPdcaRefresh] = useState(0);
@@ -666,12 +675,24 @@ export function ListeningStudio({
               </div>
               {fb && (
                 <div
-                  className={`rounded-md p-2.5 text-xs select-text ${
+                  className={`rounded-md p-2.5 text-xs select-text space-y-1.5 ${
                     fb.is_correct ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-900"
                   }`}
                 >
-                  <strong>{fb.is_correct ? "Correct" : `Incorrect (Answer: ${fb.correct_answer})`}</strong> —{" "}
-                  {fb.explanation}
+                  <div>
+                    <strong>{fb.is_correct ? "Correct" : `Incorrect (Answer: ${fb.correct_answer})`}</strong> —{" "}
+                    {fb.explanation}
+                  </div>
+                  {fb.key_phrase && (
+                    <div className="rounded bg-white/70 px-2 py-1 text-[11px] text-slate-800">
+                      <strong className="text-indigo-800">Key Phrase in Script:</strong> {fb.key_phrase}
+                    </div>
+                  )}
+                  {fb.search_strategy && (
+                    <div className="text-[11px] text-slate-700">
+                      <strong className="text-slate-900">Search Strategy:</strong> {fb.search_strategy}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

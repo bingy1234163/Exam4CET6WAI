@@ -80,14 +80,27 @@ class MistakeRedrillRequest(BaseModel):
 class VocabCreateRequest(BaseModel):
     word: str
     meaning: str = ""
-    source_sentence: str
+    source_sentence: str = ""
     section: str = "reading"
     question_number: Optional[int] = None
     audio_ref: Dict[str, Any] = Field(default_factory=dict)
+    deck_id: str = "context"
+    phonetic: str = ""
+    pos: str = ""
+    meaning_en: str = ""
+    collocations: str = ""
+    roots_affixes: str = ""
+    confusable_words: str = ""
+    mnemonic: str = ""
 
 
 class VocabReviewRequest(BaseModel):
     rating: Literal["again", "hard", "good", "easy"]
+
+
+class FlashcardCsvImportRequest(BaseModel):
+    csv_text: str = Field(min_length=1, max_length=200_000)
+    deck_id: str = Field(default="custom", max_length=64)
 
 
 class ChatContext(BaseModel):
@@ -178,6 +191,9 @@ class IssueReportCreateRequest(BaseModel):
     type_hint: Optional[Literal["bug", "er", "ux", "content", "performance", "security"]] = None
     active_tab: str = Field(default="", max_length=64)
     device_class: str = Field(default="pc", max_length=16)
+    contact_email: str = Field(default="", max_length=160)
+    contact_info: str = Field(default="", max_length=160)
+    screenshot_data_url: str = Field(default="", max_length=1_500_000)
     context: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -223,3 +239,49 @@ class PaymentWebhookRequest(BaseModel):
     out_trade_no: str = Field(min_length=4, max_length=128)
     provider_trade_no: str = Field(default="", max_length=128)
     trade_status: str = Field(default="SUCCESS", max_length=64)
+
+
+class AdminAppConfigUpdateRequest(BaseModel):
+    free_ai_coach_daily_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    default_answer_retention_days: Optional[Literal[7, 30, 180, 365]] = None
+    default_storage_limit_mb: Optional[int] = Field(default=None, ge=1, le=10240)
+    allow_guest_mode: Optional[bool] = None
+    oauth_allow_sandbox: Optional[bool] = None
+    payments_allow_sandbox: Optional[bool] = None
+    plan_price_pro_monthly_cny: Optional[int] = Field(default=None, ge=1, le=9999)
+    plan_price_pro_season_cny: Optional[int] = Field(default=None, ge=1, le=9999)
+    plan_price_pro_yearly_cny: Optional[int] = Field(default=None, ge=1, le=9999)
+    app_banner_notice: Optional[str] = Field(default=None, max_length=240)
+
+
+class AdminRolePermissionsUpdateRequest(BaseModel):
+    permissions: List[str] = Field(default_factory=list)
+
+
+class AdminUserPlanRequest(BaseModel):
+    plan_tier: Literal["free", "pro_monthly", "pro_season", "pro_yearly"]
+    duration_days: int = Field(default=30, ge=1, le=3650)
+
+
+class AdminSqlQueryRequest(BaseModel):
+    sql: str = Field(min_length=6, max_length=4000)
+    max_rows: int = Field(default=200, ge=1, le=500)
+
+
+class AdminExamGenerateRequest(BaseModel):
+    topic: str = Field(default="Digital Transformation & Sustainable Urban Living", min_length=2, max_length=200)
+    mode: Literal["auto", "llm", "offline"] = "auto"
+    title: str = Field(default="", max_length=160)
+
+
+class AdminExamEnhanceSkillRequest(BaseModel):
+    exam_ids: List[str] = Field(default_factory=list)
+    use_llm: bool = False
+
+
+class AdminExamChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    exam_id: Optional[str] = None
+    history: List[Dict[str, str]] = Field(default_factory=list)
+
+

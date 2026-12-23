@@ -1097,6 +1097,7 @@ def get_pool_item_questions(item_id: str) -> Dict[str, Dict[str, Any]]:
                 "explanation": q.get("explanation", ""),
             }
     elif subsection == "reading_a_banked_cloze":
+        ra_text = payload.get("passage") or payload.get("text") or ""
         for q in payload.get("questions", []):
             qnum = str(q["number"])
             index[qnum] = {
@@ -1106,20 +1107,26 @@ def get_pool_item_questions(item_id: str) -> Dict[str, Dict[str, Any]]:
                 "options": payload.get("word_bank", {}),
                 "answer": str(q.get("answer", "")).upper(),
                 "explanation": q.get("explanation", ""),
+                "source_text": ra_text,
             }
     elif subsection == "reading_b_matching":
         opts = {p["label"]: p["label"] for p in payload.get("paragraphs", [])}
+        para_map = {str(p.get("label", "")).upper(): str(p.get("text", "")) for p in payload.get("paragraphs", []) if isinstance(p, dict)}
         for q in payload.get("questions", []):
             qnum = str(q["number"])
+            ans_label = str(q.get("answer", "")).upper()
             index[qnum] = {
                 "section": "reading",
                 "subsection": subsection,
                 "stem": q.get("statement", ""),
                 "options": opts,
-                "answer": str(q.get("answer", "")).upper(),
+                "answer": ans_label,
                 "explanation": q.get("explanation", ""),
+                "source_text": para_map.get(ans_label, ""),
+                "paragraph_label": ans_label,
             }
     elif subsection == "reading_c_careful":
+        rc_text = payload.get("text") or payload.get("passage") or ""
         for q in payload.get("questions", []):
             qnum = str(q["number"])
             index[qnum] = {
@@ -1129,6 +1136,7 @@ def get_pool_item_questions(item_id: str) -> Dict[str, Dict[str, Any]]:
                 "options": q.get("options", {}),
                 "answer": str(q.get("answer", "")).upper(),
                 "explanation": q.get("explanation", ""),
+                "source_text": rc_text,
             }
     return index
 

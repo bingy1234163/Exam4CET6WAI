@@ -1,4 +1,10 @@
 import type {
+  AdminAnalyticsOverview,
+  AdminAppConfig,
+  AdminExamCatalogResponse,
+  AdminExamChatResponse,
+  AdminExamDetail,
+  AdminSqlQueryResult,
   AdminUserSummary,
   AreaPdcaSummary,
   AttemptDetail,
@@ -151,6 +157,8 @@ export const api = {
         correct_answer: string;
         is_correct: boolean;
         explanation: string;
+        key_phrase?: string;
+        search_strategy?: string;
       }[];
     }>("/api/practice/submit-mcq", { method: "POST", body: JSON.stringify(body) }),
 
@@ -197,12 +205,58 @@ export const api = {
     source_sentence: string;
     section: string;
     question_number?: number;
-  }) => request<{ id: string; word: string; status: string }>("/api/vocab", { method: "POST", body: JSON.stringify(body) }),
+    deck_id?: string;
+    phonetic?: string;
+    pos?: string;
+    meaning_en?: string;
+    collocations?: string;
+    roots_affixes?: string;
+    confusable_words?: string;
+    mnemonic?: string;
+  }) => request<{ id: string; word: string; status: string; card?: VocabCard }>("/api/vocab", { method: "POST", body: JSON.stringify(body) }),
   reviewVocab: (id: string, rating: "again" | "hard" | "good" | "easy") =>
-    request<{ id: string; interval_days: number }>(`/api/vocab/${id}/review`, {
+    request<{ id: string; interval_days: number; card?: VocabCard }>(`/api/vocab/${id}/review`, {
       method: "POST",
       body: JSON.stringify({ rating }),
     }),
+
+  // WordRememberWAI FSRS Flashcards
+  flashcardsDecks: () => request<{ decks: import("./types").FlashcardDeck[] }>("/api/flashcards/decks"),
+  flashcardsList: (deckId = "all", filterMode = "all") =>
+    request<{ cards: VocabCard[] }>(
+      `/api/flashcards/cards?deck_id=${encodeURIComponent(deckId)}&filter_mode=${encodeURIComponent(filterMode)}`
+    ),
+  flashcardsCreate: (body: {
+    word: string;
+    meaning: string;
+    source_sentence?: string;
+    deck_id?: string;
+    phonetic?: string;
+    pos?: string;
+    meaning_en?: string;
+    collocations?: string;
+    roots_affixes?: string;
+    confusable_words?: string;
+    mnemonic?: string;
+  }) => request<{ card: VocabCard }>("/api/flashcards/cards", { method: "POST", body: JSON.stringify(body) }),
+  flashcardsDelete: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/flashcards/cards/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  flashcardsReview: (id: string, rating: "again" | "hard" | "good" | "easy") =>
+    request<{ card: VocabCard }>(`/api/flashcards/cards/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      body: JSON.stringify({ rating }),
+    }),
+  flashcardsSeedCet6: () =>
+    request<{ added: number; total_in_deck: number; decks: import("./types").FlashcardDeck[] }>(
+      "/api/flashcards/seed-cet6",
+      { method: "POST" }
+    ),
+  flashcardsImportCsv: (csv_text: string, deck_id = "custom") =>
+    request<{ imported: number; deck_id: string; decks: import("./types").FlashcardDeck[] }>(
+      "/api/flashcards/import-csv",
+      { method: "POST", body: JSON.stringify({ csv_text, deck_id }) }
+    ),
+  flashcardsStats: () => request<import("./types").FlashcardStats>("/api/flashcards/stats"),
 
   getChatHistory: (activeTab?: string, recentChats = 2) => {
     const params = new URLSearchParams();
@@ -342,6 +396,9 @@ export const api = {
     type_hint?: "bug" | "er" | "ux" | "content" | "performance" | "security";
     active_tab?: string;
     device_class?: string;
+    contact_email?: string;
+    contact_info?: string;
+    screenshot_data_url?: string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     context?: Record<string, any>;
   }) =>
@@ -435,4 +492,93 @@ export const api = {
       `/api/admin/payments/orders/${encodeURIComponent(orderId)}/refund`,
       { method: "POST" }
     ),
+
+  // Admin Console: App Config, Editable RBAC, User Plans & Data Analysis
+  adminGetConfig: () => request<{ config: AdminAppConfig }>("/api/admin/config"),
+  adminUpdateConfig: (patch: Partial<AdminAppConfig>) =>
+    request<{ config: AdminAppConfig }>("/api/admin/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  adminGetRbacPermissions: () =>
+    request<{ all_permissions: string[]; roles: Record<string, string[]> }>("/api/admin/rbac/permissions"),
+  adminUpdateRolePermissions: (role: string, permissions: string[]) =>
+    request<{ all_permissions: string[]; roles: Record<string, string[]> }>(
+      `/api/admin/rbac/permissions/${encodeURIComponent(role)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ permissions }),
+      }
+    ),
+  adminResetRbacPermissions: () =>
+    request<{ all_permissions: string[]; roles: Record<string, string[]> }>(
+      "/api/admin/rbac/permissions/reset",
+      { method: "POST" }
+    ),
+  adminSetUserPlan: (
+    userId: string,
+    plan_tier: "free" | "pro_monthly" | "pro_season" | "pro_yearly",
+    duration_days = 30
+  ) =>
+    request<{ user_id: string; plan_tier: string; plan_expires_at: string }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/plan`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ plan_tier, duration_days }),
+      }
+    ),
+  adminGetAnalytics: () => request<AdminAnalyticsOverview>("/api/admin/analytics"),
+  adminRunAnalyticsQuery: (sql: string, max_rows = 200) =>
+    request<AdminSqlQueryResult>("/api/admin/analytics/query", {
+      method: "POST",
+      body: JSON.stringify({ sql, max_rows }),
+    }),
+
+  // Admin Exam Generation Studio & AI Chat
+  adminListExams: () => request<AdminExamCatalogResponse>("/api/admin/exams"),
+  adminGetExamDetail: (examId: string) =>
+    request<AdminExamDetail>(`/api/admin/exams/${encodeURIComponent(examId)}`),
+  adminGenerateExam: (payload: { topic: string; mode?: "auto" | "llm" | "offline"; title?: string }) =>
+    request<{
+      exam: {
+        id: string;
+        title: string;
+        source: string;
+        quality_score: number;
+        grade: string;
+        passed: boolean;
+        created_at: string;
+      };
+      used_mode: string;
+      fallback_note: string;
+      assessment: AdminExamDetail["assessment"];
+    }>("/api/admin/exams/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  adminEnhanceExamSkill: (payload: { exam_ids?: string[]; use_llm?: boolean }) =>
+    request<{
+      status: string;
+      version?: string;
+      from_version?: string;
+      to_version?: string;
+      added_rules: string[];
+      message?: string;
+    }>("/api/admin/exams/enhance-skill", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteExam: (examId: string) =>
+    request<{ deleted: boolean; exam_id: string }>(`/api/admin/exams/${encodeURIComponent(examId)}`, {
+      method: "DELETE",
+    }),
+  adminExamChat: (payload: {
+    message: string;
+    exam_id?: string | null;
+    history?: { role: "user" | "assistant"; content: string }[];
+  }) =>
+    request<AdminExamChatResponse>("/api/admin/exams/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

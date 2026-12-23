@@ -837,6 +837,192 @@ def test_free_15min_daily_ai_coach_quota_and_pro_unlock(client: TestClient):
     assert ok_chat.status_code == 200
 
 
+def test_admin_console_config_rbac_and_data_analysis_tool(client: TestClient):
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "consoleadmin", "password": "password123", "display_name": "Console Admin"},
+    )
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    # 1. Update App Config (Free AI Coach limit -> 20 min) & verify quota honors it
+    upd_cfg = client.patch(
+        "/api/admin/config",
+        headers=headers,
+        json={"free_ai_coach_daily_minutes": 20, "app_banner_notice": "Mock Sprint Live"},
+    )
+    assert upd_cfg.status_code == 200
+    assert upd_cfg.json()["config"]["free_ai_coach_daily_minutes"] == 20
+    q = client.get("/api/chat/quota", headers={"X-Session-Id": "cfg-free-user"}).json()
+    assert q["limit_seconds"] == 1200
+
+    # 2. Edit RBAC Permissions for teacher role
+    rb = client.put(
+        "/api/admin/rbac/permissions/teacher",
+        headers=headers,
+        json={"permissions": ["practice:read", "content:manage", "analytics:read"]},
+    )
+    assert rb.status_code == 200
+    assert "analytics:read" in rb.json()["roles"]["teacher"]
+
+    # 3. Admin Analytics overview & read-only SQL Data Explorer
+    an = client.get("/api/admin/analytics", headers=headers)
+    assert an.status_code == 200
+    assert an.json()["kpis"]["total_users"] >= 1
+    assert len(an.json()["preset_queries"]) >= 4
+
+    ok_sql = client.post(
+        "/api/admin/analytics/query",
+        headers=headers,
+        json={"sql": "SELECT role, COUNT(*) AS cnt FROM users GROUP BY role"},
+    )
+    assert ok_sql.status_code == 200
+    assert ok_sql.json()["columns"] == ["role", "cnt"]
+    assert ok_sql.json()["row_count"] >= 1
+
+    # 4. Write / DDL SQL must be blocked
+    bad_sql = client.post(
+        "/api/admin/analytics/query",
+        headers=headers,
+        json={"sql": "DELETE FROM users"},
+    )
+    assert bad_sql.status_code == 400
+
+
+def test_issue_report_with_contact_email_and_screenshot(client: TestClient):
+    headers = {"X-Session-Id": "reporter-ss-01"}
+    tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    res = client.post(
+        "/api/reports",
+        headers=headers,
+        json={
+            "title": "Button freeze on Reading B",
+            "description": "Clicking match button froze the view",
+            "active_tab": "reading",
+            "contact_email": "student@university.edu.cn",
+            "contact_info": "WeChat: cet6_tester",
+            "screenshot_data_url": tiny_png,
+            "context": {"last_error": "TypeError: Cannot read properties of undefined"},
+        },
+    )
+    assert res.status_code == 200
+    rep = res.json()["report"]
+    assert rep["contact_email"] == "student@university.edu.cn"
+    assert rep["contact_info"] == "WeChat: cet6_tester"
+    assert rep["screenshot_data_url"] == tiny_png
+    assert rep["priority"] in ("P0", "P1")
+
+    mine = client.get("/api/reports/mine", headers=headers).json()["reports"]
+    assert len(mine) == 1
+    assert mine[0]["id"] == rep["id"]
+    assert mine[0]["screenshot_data_url"] == tiny_png
+
+
+def test_wordrememberwai_fsrs_flashcards(client: TestClient):
+    headers = {"X-Session-Id": "flashcard-fsrs-01"}
+
+    # 1. Seed built-in CET-6 Core wordbook (18 words)
+    seeded = client.post("/api/flashcards/seed-cet6", headers=headers)
+    assert seeded.status_code == 200
+    assert seeded.json()["added"] == 18
+
+    # 2. List due cards with FSRS interval previews
+    due_res = client.get("/api/flashcards/cards?deck_id=cet6_core&filter_mode=due", headers=headers)
+    assert due_res.status_code == 200
+    cards = due_res.json()["cards"]
+    assert len(cards) == 18
+    first = cards[0]
+    assert set(first["interval_previews"].keys()) == {"again", "hard", "good", "easy"}
+
+    # 3. Review card with 'good' -> advances to review state with positive stability
+    rev = client.post(f"/api/flashcards/cards/{first['id']}/review", headers=headers, json={"rating": "good"})
+    assert rev.status_code == 200
+    updated = rev.json()["card"]
+    assert updated["state"] == "review"
+    assert updated["stability"] >= 3.0
+    assert updated["reviews_count"] == 1
+
+    # 4. Trigger leech detection after 4 'again' lapses on second card
+    second = cards[1]
+    for _ in range(4):
+        r = client.post(f"/api/flashcards/cards/{second['id']}/review", headers=headers, json={"rating": "again"})
+        assert r.status_code == 200
+    assert r.json()["card"]["is_leech"] is True
+
+    # 5. CSV import into custom deck + stats/14-day forecast
+    imp = client.post(
+        "/api/flashcards/import-csv",
+        headers=headers,
+        json={"csv_text": "word,meaning,source_sentence\ncoherent,连贯的,A coherent essay wins higher scores.", "deck_id": "custom"},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["imported"] == 1
+
+    stats = client.get("/api/flashcards/stats", headers=headers)
+    assert stats.status_code == 200
+    s = stats.json()
+    assert s["total"] >= 19
+    assert s["leeches_count"] >= 1
+    assert len(s["forecast_14d"]) == 14
+
+
+def test_admin_exam_generation_studio_and_ai_chat(client: TestClient):
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "examstudioadmin", "password": "password123", "display_name": "Exam Admin"},
+    )
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    # 1. List existing exams with 5-dimension quality summary
+    cat = client.get("/api/admin/exams", headers=headers)
+    assert cat.status_code == 200
+    data = cat.json()
+    assert data["summary"]["total_exams"] >= 1
+    assert len(data["exams"]) >= 1
+
+    # 2. Generate a new calibrated CET-6 exam and persist to SQLite
+    gen = client.post(
+        "/api/admin/exams/generate",
+        headers=headers,
+        json={"topic": "Quantum Computing & Higher Education", "mode": "offline", "title": "CET-6 Studio Mock"},
+    )
+    assert gen.status_code == 200
+    g = gen.json()
+    assert g["used_mode"] == "offline"
+    assert g["exam"]["title"] == "CET-6 Studio Mock"
+    assert g["exam"]["quality_score"] >= 80.0
+    new_id = g["exam"]["id"]
+
+    # 3. Inspect full 5-dimension quality breakdown
+    det = client.get(f"/api/admin/exams/{new_id}", headers=headers)
+    assert det.status_code == 200
+    d = det.json()
+    assert d["id"] == new_id
+    assert "structural_compliance" in d["assessment"]["dimensions"]
+    assert "writing_topic" in d["section_summary"]
+
+    # 4. Discuss exam status, explain metrics & get improvement suggestions via AI Chat
+    chat = client.post(
+        "/api/admin/exams/chat",
+        headers=headers,
+        json={"message": "Explain the status of this exam and how to improve it.", "exam_id": new_id},
+    )
+    assert chat.status_code == 200
+    c = chat.json()
+    assert len(c["reply"]) > 20
+    assert isinstance(c["suggested_actions"], list) and len(c["suggested_actions"]) >= 1
+
+    # 5. Delete generated exam (catalog still retains original seeded exams)
+    dl = client.delete(f"/api/admin/exams/{new_id}", headers=headers)
+    assert dl.status_code == 200
+    assert dl.json()["deleted"] is True
+
+
+
+
+
+
 
 
 

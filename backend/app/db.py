@@ -188,6 +188,9 @@ CREATE TABLE IF NOT EXISTS issue_reports (
     active_tab TEXT NOT NULL DEFAULT '',
     device_class TEXT NOT NULL DEFAULT 'pc',
     context_json TEXT NOT NULL DEFAULT '{}',
+    contact_email TEXT NOT NULL DEFAULT '',
+    contact_info TEXT NOT NULL DEFAULT '',
+    screenshot_data_url TEXT NOT NULL DEFAULT '',
     triage_reason TEXT NOT NULL DEFAULT '',
     pr_url TEXT NOT NULL DEFAULT '',
     deploy_approved_by TEXT NOT NULL DEFAULT '',
@@ -251,6 +254,20 @@ CREATE TABLE IF NOT EXISTS chat_daily_usage (
     last_active_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (user_id, usage_date)
 );
+
+CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role TEXT PRIMARY KEY,
+    permissions_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -305,6 +322,34 @@ def init_db(db_path: Optional[Path] = None) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique "
             "ON users(LOWER(email)) WHERE email IS NOT NULL AND email != ''"
         )
+        # Safe additive migrations for issue_reports (contact + screenshot)
+        rep_cols = {row["name"] for row in conn.execute("PRAGMA table_info(issue_reports)").fetchall()}
+        for col_name, ddl in [
+            ("contact_email", "ALTER TABLE issue_reports ADD COLUMN contact_email TEXT NOT NULL DEFAULT ''"),
+            ("contact_info", "ALTER TABLE issue_reports ADD COLUMN contact_info TEXT NOT NULL DEFAULT ''"),
+            ("screenshot_data_url", "ALTER TABLE issue_reports ADD COLUMN screenshot_data_url TEXT NOT NULL DEFAULT ''"),
+        ]:
+            if col_name not in rep_cols:
+                conn.execute(ddl)
+        # Safe additive migrations for vocab_cards (WordRememberWAI FSRS + rich flashcard fields)
+        vc_cols = {row["name"] for row in conn.execute("PRAGMA table_info(vocab_cards)").fetchall()}
+        for col_name, ddl in [
+            ("deck_id", "ALTER TABLE vocab_cards ADD COLUMN deck_id TEXT NOT NULL DEFAULT 'context'"),
+            ("phonetic", "ALTER TABLE vocab_cards ADD COLUMN phonetic TEXT NOT NULL DEFAULT ''"),
+            ("pos", "ALTER TABLE vocab_cards ADD COLUMN pos TEXT NOT NULL DEFAULT ''"),
+            ("meaning_en", "ALTER TABLE vocab_cards ADD COLUMN meaning_en TEXT NOT NULL DEFAULT ''"),
+            ("collocations", "ALTER TABLE vocab_cards ADD COLUMN collocations TEXT NOT NULL DEFAULT ''"),
+            ("roots_affixes", "ALTER TABLE vocab_cards ADD COLUMN roots_affixes TEXT NOT NULL DEFAULT ''"),
+            ("confusable_words", "ALTER TABLE vocab_cards ADD COLUMN confusable_words TEXT NOT NULL DEFAULT ''"),
+            ("mnemonic", "ALTER TABLE vocab_cards ADD COLUMN mnemonic TEXT NOT NULL DEFAULT ''"),
+            ("state", "ALTER TABLE vocab_cards ADD COLUMN state TEXT NOT NULL DEFAULT 'new'"),
+            ("stability", "ALTER TABLE vocab_cards ADD COLUMN stability REAL NOT NULL DEFAULT 0.0"),
+            ("difficulty", "ALTER TABLE vocab_cards ADD COLUMN difficulty REAL NOT NULL DEFAULT 5.0"),
+            ("lapses", "ALTER TABLE vocab_cards ADD COLUMN lapses INTEGER NOT NULL DEFAULT 0"),
+            ("last_review_at", "ALTER TABLE vocab_cards ADD COLUMN last_review_at TEXT NOT NULL DEFAULT ''"),
+        ]:
+            if col_name not in vc_cols:
+                conn.execute(ddl)
         _seed_if_empty(conn)
         conn.commit()
     finally:

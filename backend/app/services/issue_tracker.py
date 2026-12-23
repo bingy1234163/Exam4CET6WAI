@@ -327,9 +327,17 @@ def create_issue_report(
     type_hint: Optional[str] = None,
     active_tab: str = "",
     device_class: str = "pc",
+    contact_email: str = "",
+    contact_info: str = "",
+    screenshot_data_url: str = "",
     context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     ctx = context or {}
+    safe_screenshot = (
+        screenshot_data_url.strip()
+        if screenshot_data_url and screenshot_data_url.strip().startswith("data:image/")
+        else ""
+    )
     similar_open = conn.execute(
         """
         SELECT COUNT(*) AS c FROM issue_reports
@@ -353,8 +361,9 @@ def create_issue_report(
         INSERT INTO issue_reports (
             id, user_id, reporter_name, reporter_role, title, description,
             report_type, impact, priority, status, active_tab, device_class,
-            context_json, triage_reason, pr_url, deploy_approved_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'triaged', ?, ?, ?, ?, '', '', ?, ?)
+            context_json, contact_email, contact_info, screenshot_data_url,
+            triage_reason, pr_url, deploy_approved_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'triaged', ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
         """,
         (
             report_id,
@@ -369,6 +378,9 @@ def create_issue_report(
             active_tab,
             device_class,
             json.dumps(ctx, ensure_ascii=False),
+            (contact_email or "").strip()[:160],
+            (contact_info or "").strip()[:160],
+            safe_screenshot,
             triage_reason,
             now,
             now,

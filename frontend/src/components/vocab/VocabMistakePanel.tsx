@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookMarked, CheckCircle2, MessageSquare, RotateCcw, Shuffle } from "lucide-react";
+import { CheckCircle2, MessageSquare, RotateCcw, Shuffle } from "lucide-react";
+import { FlashcardStudio } from "@/components/vocab/FlashcardStudio";
 import { api } from "@/lib/api";
 import type { MistakeItem, VocabCard } from "@/lib/types";
 
@@ -14,10 +15,9 @@ interface Props {
 }
 
 export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat, onPracticeSimilar }: Props) {
-  const [subTab, setSubTab] = useState<"mistakes" | "vocab">("mistakes");
+  const [subTab, setSubTab] = useState<"mistakes" | "vocab">("vocab");
   const [redrillAnswer, setRedrillAnswer] = useState<Record<string, string>>({});
   const [redrillFeedback, setRedrillFeedback] = useState<Record<string, string>>({});
-  const [flipped, setFlipped] = useState<Record<string, boolean>>({});
 
   const submitRedrill = async (m: MistakeItem) => {
     const ans = redrillAnswer[m.id];
@@ -34,15 +34,19 @@ export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat, onPra
     onRefresh();
   };
 
-  const handleReviewVocab = async (id: string, rating: "again" | "hard" | "good" | "easy") => {
-    await api.reviewVocab(id, rating);
-    setFlipped((p) => ({ ...p, [id]: false }));
-    onRefresh();
-  };
-
   return (
     <div className="space-y-5">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => setSubTab("vocab")}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+            subTab === "vocab"
+              ? "bg-indigo-600 text-white"
+              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          Flashcards · FSRS Studio ({vocab.length})
+        </button>
         <button
           onClick={() => setSubTab("mistakes")}
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
@@ -52,16 +56,6 @@ export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat, onPra
           }`}
         >
           Auto Mistake Book ({mistakes.filter((m) => !m.mastered).length} active)
-        </button>
-        <button
-          onClick={() => setSubTab("vocab")}
-          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-            subTab === "vocab"
-              ? "bg-indigo-600 text-white"
-              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-          }`}
-        >
-          Context-Linked SRS Wordbook ({vocab.length})
         </button>
       </div>
 
@@ -147,47 +141,7 @@ export function VocabMistakePanel({ mistakes, vocab, onRefresh, onAskChat, onPra
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {vocab.map((card) => (
-            <div key={card.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <BookMarked className="h-4 w-4 text-indigo-600" />
-                  <span className="text-base font-bold text-slate-900">{card.word}</span>
-                </div>
-                <span className="text-[11px] text-slate-500">
-                  Interval: {card.interval_days}d · Reviews: {card.reviews_count}
-                </span>
-              </div>
-              <p className="mt-2 text-xs italic text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                &ldquo;{card.source_sentence}&rdquo;
-              </p>
-              {flipped[card.id] ? (
-                <div className="mt-3 space-y-2">
-                  <div className="text-sm font-medium text-indigo-800">{card.meaning}</div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(["again", "hard", "good", "easy"] as const).map((rating) => (
-                      <button
-                        key={rating}
-                        onClick={() => handleReviewVocab(card.id, rating)}
-                        className="rounded-md border border-slate-300 py-1 text-xs font-semibold capitalize hover:bg-indigo-50 hover:border-indigo-400"
-                      >
-                        {rating}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setFlipped((p) => ({ ...p, [card.id]: true }))}
-                  className="mt-3 w-full rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-                >
-                  Reveal Meaning & Rate SRS
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        <FlashcardStudio onRefreshParent={onRefresh} onAskChat={onAskChat} />
       )}
     </div>
   );

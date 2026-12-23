@@ -43,6 +43,7 @@ def _extract_exam_questions(exam_payload: Dict[str, Any]) -> Dict[str, Dict[str,
 
     # Reading A (Banked Cloze)
     ra = sections.get("reading_a_banked_cloze", {})
+    ra_passage = ra.get("passage") or ra.get("text") or ""
     for q in ra.get("questions", []):
         qnum = str(q["number"])
         index[qnum] = {
@@ -52,24 +53,34 @@ def _extract_exam_questions(exam_payload: Dict[str, Any]) -> Dict[str, Dict[str,
             "options": ra.get("word_bank", {}),
             "answer": str(q.get("answer", "")).upper(),
             "explanation": q.get("explanation", ""),
+            "source_text": ra_passage,
+            "key_phrase": q.get("key_phrase", ""),
+            "search_strategy": q.get("search_strategy", ""),
         }
 
     # Reading B (Matching)
     rb = sections.get("reading_b_matching", {})
+    rb_para_map = {str(p.get("label", "")).upper(): str(p.get("text", "")) for p in rb.get("paragraphs", []) if isinstance(p, dict)}
     for q in rb.get("questions", []):
         qnum = str(q["number"])
+        ans_label = str(q.get("answer", "")).upper()
         index[qnum] = {
             "section": "reading",
             "subsection": "reading_b_matching",
             "stem": q.get("statement", ""),
             "options": {p["label"]: p["label"] for p in rb.get("paragraphs", [])},
-            "answer": str(q.get("answer", "")).upper(),
+            "answer": ans_label,
             "explanation": q.get("explanation", ""),
+            "source_text": rb_para_map.get(ans_label, ""),
+            "paragraph_label": ans_label,
+            "key_phrase": q.get("key_phrase", ""),
+            "search_strategy": q.get("search_strategy", ""),
         }
 
     # Reading C (Careful Reading)
     rc = sections.get("reading_c_careful", {})
     for passage in rc.get("passages", []):
+        p_text = passage.get("text") or passage.get("passage") or ""
         for q in passage.get("questions", []):
             qnum = str(q["number"])
             index[qnum] = {
@@ -81,9 +92,114 @@ def _extract_exam_questions(exam_payload: Dict[str, Any]) -> Dict[str, Dict[str,
                 "options": q.get("options", {}),
                 "answer": str(q.get("answer", "")).upper(),
                 "explanation": q.get("explanation", ""),
+                "source_text": p_text,
+                "key_phrase": q.get("key_phrase", ""),
+                "search_strategy": q.get("search_strategy", ""),
             }
 
     return index
+
+
+_STOPWORDS = {
+    "the", "and", "for", "that", "with", "from", "this", "what", "which", "about",
+    "according", "passage", "author", "paragraph", "following", "statement", "true",
+    "most", "likely", "speaker", "woman", "man", "why", "how", "does", "did", "are",
+    "was", "were", "have", "has", "had", "not", "but", "into", "over", "more", "than",
+    "their", "they", "them", "when", "where", "can", "could", "would", "should", "will",
+    "been", "being", "also", "only", "very", "some", "many", "much", "such", "there",
+    "these", "those", "because", "while", "through", "between", "under", "after", "before",
+    "banked", "cloze",
+}
+
+
+def _extract_anchor_keywords(text: str, limit: int = 4) -> List[str]:
+    tokens = re.findall(r"[A-Za-z][A-Za-z'-]{2,}|\d+%?", text or "")
+    seen: List[str] = []
+    for tok in tokens:
+        low = tok.lower().strip("'-")
+        if len(low) < 3 or low in _STOPWORDS:
+            continue
+        if low not in [s.lower() for s in seen]:
+            seen.append(tok)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+def _build_evidence_and_strategy(qnum_str: str, qmeta: Dict[str, Any]) -> Tuple[str, str]:
+    """Derive exact key phrase in source text and CET-6 search strategy for an MCQ result."""
+    explicit_kp = str(qmeta.get("key_phrase") or "").strip()
+    explicit_strat = str(qmeta.get("search_strategy") or "").strip()
+    subsection = str(qmeta.get("subsection") or "")
+    source_text = str(qmeta.get("source_text") or qmeta.get("script") or "").strip()
+    stem = str(qmeta.get("stem") or "")
+    explanation = str(qmeta.get("explanation") or "")
+    correct_ans = str(qmeta.get("answer") or "").upper()
+    options = qmeta.get("options") or {}
+    correct_opt_text = str(options.get(correct_ans, ""))
+
+    key_phrase = explicit_kp
+    if not key_phrase and source_text:
+        if subsection == "reading_a_banked_cloze":
+            # Locate the exact sentence containing blank #qnum
+            pat = re.compile(rf"[^.!?\n]*\(?{re.escape(qnum_str)}\)?[^.!?\n]*[.!?]?")
+            m = pat.search(source_text)
+            if m:
+                key_phrase = re.sub(r"\s+", " ", m.group(0)).strip()[:220]
+        else:
+            # Score sentences in source_text by content-word overlap with correct option + stem + explanation
+            sentences = [
+                re.sub(r"\s+", " ", s).strip()
+                for s in re.split(r"(?<=[.!?])\s+|\n+", source_text)
+                if len(s.strip()) >= 18
+            ]
+            query_tokens = {
+                t.lower()
+                for t in _extract_anchor_keywords(f"{correct_opt_text} {stem} {explanation}", limit=16)
+            }
+            best_sent = ""
+            best_score = -1
+            for s in sentences:
+                s_low = s.lower()
+                score = sum(1 for qt in query_tokens if qt in s_low)
+                if score > best_score:
+                    best_score = score
+                    best_sent = s
+            if best_sent:
+                snippet = best_sent[:220] + ("..." if len(best_sent) > 220 else "")
+                if subsection == "reading_b_matching" and qmeta.get("paragraph_label"):
+                    key_phrase = f"[{qmeta['paragraph_label']}] \"{snippet}\""
+                else:
+                    key_phrase = f"\"{snippet}\""
+
+    search_strategy = explicit_strat
+    if not search_strategy:
+        anchors = _extract_anchor_keywords(stem, limit=3)
+        anchor_str = ", ".join(f"'{a}'" for a in anchors) if anchors else "key nouns/numbers in the question"
+        if subsection == "reading_a_banked_cloze":
+            search_strategy = (
+                f"1) Check the grammar slot around blank #{qnum_str} to lock its part of speech; "
+                f"2) Narrow the 15-word bank to matching POS candidates; "
+                f"3) Confirm collocation and tone with the surrounding clause."
+            )
+        elif subsection == "reading_b_matching":
+            search_strategy = (
+                f"Scan paragraph topic/concluding lines for anchor concepts ({anchor_str}) and their synonyms/paraphrases "
+                f"(CET-6 rarely repeats exact wording), then verify the full claim in Paragraph [{correct_ans}]."
+            )
+        elif subsection == "reading_c_careful":
+            search_strategy = (
+                f"1) Locate the target paragraph using stem anchors ({anchor_str}) following sequential CET-6 question order; "
+                f"2) Read the anchor sentence ±1 sentence for contrast/cause signposts (however, yet, therefore); "
+                f"3) Match the paraphrased option and rule out extreme or out-of-scope distractors."
+            )
+        else:
+            search_strategy = (
+                f"Listen for stem anchors ({anchor_str}) and speaker transition cues (actually, however, the main reason), "
+                f"then select the option that paraphrases the speaker's conclusion."
+            )
+
+    return key_phrase, search_strategy
 
 
 def _infer_error_type(subsection: str) -> str:
@@ -168,6 +284,7 @@ def grade_mcq_submission(
                 ),
             )
 
+        key_phrase, search_strategy = _build_evidence_and_strategy(str(qnum_str), qmeta)
         results.append(
             {
                 "question_number": int(qnum_str),
@@ -176,6 +293,8 @@ def grade_mcq_submission(
                 "correct_answer": correct_ans,
                 "is_correct": is_correct,
                 "explanation": qmeta["explanation"],
+                "key_phrase": key_phrase,
+                "search_strategy": search_strategy,
             }
         )
 

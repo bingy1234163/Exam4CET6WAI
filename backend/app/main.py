@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -18,13 +19,21 @@ from cet6_studio.llm_client import resolve_llm_config
 from .db import ensure_user_seeded, get_conn, init_db
 from .models import (
     AccountProfileUpdate,
+    AdminAppConfigUpdateRequest,
+    AdminExamChatRequest,
+    AdminExamEnhanceSkillRequest,
+    AdminExamGenerateRequest,
     AdminIssueReportUpdateRequest,
+    AdminRolePermissionsUpdateRequest,
+    AdminSqlQueryRequest,
+    AdminUserPlanRequest,
     AdminUserUpdateRequest,
     AnswerSettingsUpdateRequest,
     ChangePasswordRequest,
     ChatMessageRequest,
     DeleteAccountRequest,
     DiagnosticSubmission,
+    FlashcardCsvImportRequest,
     IssueReportCreateRequest,
     LoginRequest,
     McqSubmission,
@@ -46,6 +55,17 @@ from .models import (
     VocabCreateRequest,
     VocabReviewRequest,
     WritingGradeRequest,
+)
+from .services.admin_console import (
+    ALL_PERMISSIONS,
+    admin_set_user_plan,
+    get_admin_analytics_overview,
+    get_app_config,
+    get_effective_role_permissions,
+    reset_role_permissions,
+    run_readonly_analytics_query,
+    update_app_config,
+    update_role_permissions,
 )
 from .services.analytics import get_attempt_detail, get_drilldown, get_score_analytics, list_mock_history
 from .services.answer_store import (
@@ -74,6 +94,15 @@ from .services.auth import (
     update_account_profile,
 )
 from .services.chat_agent import get_chat_history_bundle, handle_chat_message, prune_expired_chat_messages
+from .services.flashcard_engine import (
+    create_flashcard,
+    get_flashcard_stats,
+    import_csv_cards,
+    list_decks,
+    list_flashcards,
+    review_flashcard,
+    seed_cet6_wordbook,
+)
 from .services.issue_tracker import (
     create_issue_report,
     dispatch_alert,
@@ -180,7 +209,13 @@ def require_permission(permission: str):
     def _checker(auth: Dict[str, Any] = Depends(get_auth_context)) -> Dict[str, Any]:
         if not auth["authenticated"]:
             raise HTTPException(status_code=401, detail="Authentication required.")
-        if not role_has_permission(auth["role"], permission):
+        conn = get_conn()
+        try:
+            matrix = get_effective_role_permissions(conn)
+            role_perms = matrix.get(auth["role"], [])
+        finally:
+            conn.close()
+        if permission not in role_perms and not role_has_permission(auth["role"], permission):
             raise HTTPException(
                 status_code=403,
                 detail=f"Permission denied: requires '{permission}' (role: '{auth['role']}').",
@@ -574,27 +609,7 @@ def redrill_mistake(
 def list_vocab(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
-        rows = conn.execute(
-            "SELECT * FROM vocab_cards WHERE user_id = ? ORDER BY next_review_at ASC",
-            (user_id,),
-        ).fetchall()
-        cards = [
-            {
-                "id": r["id"],
-                "word": r["word"],
-                "meaning": r["meaning"],
-                "source_sentence": r["source_sentence"],
-                "section": r["section"],
-                "question_number": r["question_number"],
-                "audio_ref": json.loads(r["audio_ref_json"] or "{}"),
-                "interval_days": r["interval_days"],
-                "ease_factor": r["ease_factor"],
-                "next_review_at": r["next_review_at"],
-                "reviews_count": r["reviews_count"],
-            }
-            for r in rows
-        ]
-        return {"cards": cards}
+        return {"cards": list_flashcards(conn, user_id)}
     finally:
         conn.close()
 
@@ -603,31 +618,25 @@ def list_vocab(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
 def create_vocab(body: VocabCreateRequest, user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
-        card_id = f"vc-{uuid.uuid4().hex[:8]}"
-        now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """
-            INSERT INTO vocab_cards (
-                id, user_id, word, meaning, source_sentence, section,
-                question_number, audio_ref_json, interval_days, ease_factor,
-                next_review_at, reviews_count, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1.0, 2.5, ?, 0, ?)
-            """,
-            (
-                card_id,
-                user_id,
-                body.word.strip(),
-                body.meaning.strip() or "Saved from CET-6 context",
-                body.source_sentence.strip(),
-                body.section,
-                body.question_number,
-                json.dumps(body.audio_ref),
-                now_iso,
-                now_iso,
-            ),
+        card = create_flashcard(
+            conn,
+            user_id=user_id,
+            word=body.word,
+            meaning=body.meaning,
+            source_sentence=body.source_sentence,
+            section=body.section,
+            question_number=body.question_number,
+            audio_ref=body.audio_ref,
+            deck_id=body.deck_id,
+            phonetic=body.phonetic,
+            pos=body.pos,
+            meaning_en=body.meaning_en,
+            collocations=body.collocations,
+            roots_affixes=body.roots_affixes,
+            confusable_words=body.confusable_words,
+            mnemonic=body.mnemonic,
         )
-        conn.commit()
-        return {"id": card_id, "word": body.word.strip(), "status": "saved"}
+        return {"id": card["id"], "word": card["word"], "status": "saved", "card": card}
     finally:
         conn.close()
 
@@ -640,39 +649,134 @@ def review_vocab(
 ) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
-        row = conn.execute("SELECT * FROM vocab_cards WHERE id = ? AND user_id = ?", (card_id, user_id)).fetchone()
-        if not row:
+        updated = review_flashcard(conn, user_id, card_id, body.rating)
+        if not updated:
             raise HTTPException(status_code=404, detail="Vocab card not found")
-        interval = float(row["interval_days"])
-        ease = float(row["ease_factor"])
-        if body.rating == "again":
-            interval = 0.5
-            ease = max(1.3, ease - 0.2)
-        elif body.rating == "hard":
-            interval = max(1.0, interval * 1.2)
-            ease = max(1.3, ease - 0.05)
-        elif body.rating == "good":
-            interval = max(1.0, interval * ease)
-        else:  # easy
-            interval = max(2.0, interval * ease * 1.3)
-            ease = min(3.0, ease + 0.1)
-
-        next_review = (datetime.now(timezone.utc) + timedelta(days=interval)).isoformat()
-        conn.execute(
-            """
-            UPDATE vocab_cards
-            SET interval_days = ?, ease_factor = ?, next_review_at = ?, reviews_count = reviews_count + 1
-            WHERE id = ? AND user_id = ?
-            """,
-            (round(interval, 2), round(ease, 2), next_review, card_id, user_id),
-        )
-        conn.commit()
         return {
             "id": card_id,
-            "interval_days": round(interval, 2),
-            "ease_factor": round(ease, 2),
-            "next_review_at": next_review,
+            "interval_days": updated["interval_days"],
+            "ease_factor": updated["ease_factor"],
+            "next_review_at": updated["next_review_at"],
+            "card": updated,
         }
+    finally:
+        conn.close()
+
+
+# ---- WordRememberWAI FSRS Flashcards ----
+
+@app.get("/api/flashcards/decks")
+def flashcards_decks(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return {"decks": list_decks(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.get("/api/flashcards/cards")
+def flashcards_list(
+    deck_id: str = "all",
+    filter_mode: str = "all",
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return {"cards": list_flashcards(conn, user_id, deck_id=deck_id, filter_mode=filter_mode)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/cards")
+def flashcards_create(
+    body: VocabCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        card = create_flashcard(
+            conn,
+            user_id=user_id,
+            word=body.word,
+            meaning=body.meaning,
+            source_sentence=body.source_sentence,
+            section=body.section,
+            question_number=body.question_number,
+            audio_ref=body.audio_ref,
+            deck_id=body.deck_id or "custom",
+            phonetic=body.phonetic,
+            pos=body.pos,
+            meaning_en=body.meaning_en,
+            collocations=body.collocations,
+            roots_affixes=body.roots_affixes,
+            confusable_words=body.confusable_words,
+            mnemonic=body.mnemonic,
+        )
+        return {"card": card}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/flashcards/cards/{card_id}")
+def flashcards_delete(
+    card_id: str,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        cur = conn.execute("DELETE FROM vocab_cards WHERE id = ? AND user_id = ?", (card_id, user_id))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Flashcard not found")
+        return {"deleted": True, "id": card_id}
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/cards/{card_id}/review")
+def flashcards_review(
+    card_id: str,
+    body: VocabReviewRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        updated = review_flashcard(conn, user_id, card_id, body.rating)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Flashcard not found")
+        return {"card": updated}
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/seed-cet6")
+def flashcards_seed_cet6(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        res = seed_cet6_wordbook(conn, user_id)
+        return {**res, "decks": list_decks(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/import-csv")
+def flashcards_import_csv(
+    body: FlashcardCsvImportRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        res = import_csv_cards(conn, user_id, body.csv_text, deck_id=body.deck_id)
+        return {**res, "decks": list_decks(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.get("/api/flashcards/stats")
+def flashcards_stats(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return get_flashcard_stats(conn, user_id)
     finally:
         conn.close()
 
@@ -1132,6 +1236,9 @@ def reports_create(
             type_hint=body.type_hint,
             active_tab=body.active_tab,
             device_class=body.device_class,
+            contact_email=body.contact_email,
+            contact_info=body.contact_info,
+            screenshot_data_url=body.screenshot_data_url,
             context=body.context,
         )
         return {"report": report}
@@ -1368,5 +1475,215 @@ def admin_payments_refund(
         return {"order": order}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ---- Admin Console: App Configurations, Editable RBAC & Data Analysis ----
+
+@app.get("/api/admin/config")
+def admin_get_config(
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"config": get_app_config(conn)}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/admin/config")
+def admin_update_config(
+    body: AdminAppConfigUpdateRequest,
+    auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        actor = conn.execute("SELECT name FROM users WHERE id = ?", (auth["user_id"],)).fetchone()
+        actor_name = actor["name"] if actor else "admin"
+        patch = {k: v for k, v in body.model_dump().items() if v is not None}
+        return {"config": update_app_config(conn, patch, actor_name=actor_name)}
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/rbac/permissions")
+def admin_get_rbac_permissions(
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {
+            "all_permissions": ALL_PERMISSIONS,
+            "roles": get_effective_role_permissions(conn),
+        }
+    finally:
+        conn.close()
+
+
+@app.put("/api/admin/rbac/permissions/{role}")
+def admin_update_rbac_role_permissions(
+    role: str,
+    body: AdminRolePermissionsUpdateRequest,
+    auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        actor = conn.execute("SELECT name FROM users WHERE id = ?", (auth["user_id"],)).fetchone()
+        actor_name = actor["name"] if actor else "admin"
+        roles = update_role_permissions(conn, role, body.permissions, actor_name=actor_name)
+        return {"all_permissions": ALL_PERMISSIONS, "roles": roles}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/rbac/permissions/reset")
+def admin_reset_rbac_permissions(
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"all_permissions": ALL_PERMISSIONS, "roles": reset_role_permissions(conn)}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/admin/users/{target_user_id}/plan")
+def admin_update_user_plan(
+    target_user_id: str,
+    body: AdminUserPlanRequest,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        res = admin_set_user_plan(conn, target_user_id, body.plan_tier, body.duration_days)
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/analytics")
+def admin_analytics_overview(
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_admin_analytics_overview(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/analytics/query")
+def admin_analytics_sql_query(
+    body: AdminSqlQueryRequest,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return run_readonly_analytics_query(conn, body.sql, max_rows=body.max_rows)
+    except (ValueError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ---- Admin Exam Generation Studio & AI Chat ----
+
+@app.get("/api/admin/exams")
+def admin_exams_list(
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import list_admin_exams
+
+    conn = get_conn()
+    try:
+        return list_admin_exams(conn)
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/exams/{exam_id}")
+def admin_exams_detail(
+    exam_id: str,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import get_admin_exam_detail
+
+    conn = get_conn()
+    try:
+        return get_admin_exam_detail(conn, exam_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/exams/generate")
+def admin_exams_generate(
+    body: AdminExamGenerateRequest,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import generate_and_save_exam
+
+    conn = get_conn()
+    try:
+        return generate_and_save_exam(conn, topic=body.topic, mode=body.mode, title=body.title)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/exams/enhance-skill")
+def admin_exams_enhance_skill(
+    body: AdminExamEnhanceSkillRequest,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import enhance_skill_for_exams
+
+    conn = get_conn()
+    try:
+        return enhance_skill_for_exams(conn, exam_ids=body.exam_ids or None, use_llm=body.use_llm)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.delete("/api/admin/exams/{exam_id}")
+def admin_exams_delete(
+    exam_id: str,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import delete_admin_exam
+
+    conn = get_conn()
+    try:
+        return delete_admin_exam(conn, exam_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/exams/chat")
+def admin_exams_chat(
+    body: AdminExamChatRequest,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    from .services.admin_exam_studio import admin_exam_ai_chat
+
+    conn = get_conn()
+    try:
+        return admin_exam_ai_chat(
+            conn,
+            message=body.message,
+            exam_id=body.exam_id,
+            history=body.history,
+        )
     finally:
         conn.close()

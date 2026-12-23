@@ -232,13 +232,53 @@ export interface VocabCard {
   id: string;
   word: string;
   meaning: string;
+  meaning_en?: string;
+  phonetic?: string;
+  pos?: string;
   source_sentence: string;
+  collocations?: string;
+  roots_affixes?: string;
+  confusable_words?: string;
+  mnemonic?: string;
+  deck_id?: string;
   section: string;
   question_number?: number | null;
   interval_days: number;
   ease_factor: number;
   next_review_at: string;
   reviews_count: number;
+  state?: "new" | "learning" | "review" | "relearning";
+  stability?: number;
+  difficulty?: number;
+  lapses?: number;
+  is_leech?: boolean;
+  is_due?: boolean;
+  is_mastered?: boolean;
+  retrievability_pct?: number;
+  interval_previews?: Record<"again" | "hard" | "good" | "easy", string>;
+}
+
+export interface FlashcardDeck {
+  id: string;
+  name: string;
+  description: string;
+  total: number;
+  due: number;
+  new: number;
+  leeches: number;
+  mastered: number;
+}
+
+export interface FlashcardStats {
+  total: number;
+  due_today: number;
+  new_count: number;
+  leeches_count: number;
+  mastered_count: number;
+  avg_retention_pct: number;
+  days_until_exam: number;
+  recommended_new_per_day: number;
+  forecast_14d: { date: string; due: number }[];
 }
 
 export interface ChatContextPayload {
@@ -429,6 +469,9 @@ export interface IssueReport {
   impact: IssueImpact;
   priority: IssuePriority;
   status: IssueStatus;
+  contact_email?: string;
+  contact_info?: string;
+  screenshot_data_url?: string;
   active_tab: string;
   device_class: string;
   triage_reason: string;
@@ -512,3 +555,133 @@ export interface PaymentOrder {
   expires_at: string;
   created_at: string;
 }
+
+export interface AdminAppConfig {
+  free_ai_coach_daily_minutes: number;
+  default_answer_retention_days: 7 | 30 | 180 | 365;
+  default_storage_limit_mb: number;
+  allow_guest_mode: boolean;
+  oauth_allow_sandbox: boolean;
+  payments_allow_sandbox: boolean;
+  plan_price_pro_monthly_cny: number;
+  plan_price_pro_season_cny: number;
+  plan_price_pro_yearly_cny: number;
+  app_banner_notice: string;
+}
+
+export interface AdminAnalyticsOverview {
+  kpis: {
+    total_users: number;
+    registered_users: number;
+    pro_users: number;
+    pro_conversion_pct: number;
+    total_attempts: number;
+    full_mocks: number;
+    avg_estimated_score: number;
+    paid_orders: number;
+    total_revenue_cny: number;
+    open_p0_p1_issues: number;
+    total_issues: number;
+    saved_answers_kb: number;
+    ai_coach_active_users_today: number;
+    ai_coach_minutes_today: number;
+  };
+  role_breakdown: { role: string; count: number }[];
+  score_distribution: { bucket: string; count: number }[];
+  section_performance: {
+    section: string;
+    attempts: number;
+    avg_scaled_score: number;
+    avg_pct: number;
+  }[];
+  top_mistakes: { section: string; error_tag: string; count: number }[];
+  daily_trend: { day: string; attempts: number; avg_score: number }[];
+  revenue_by_provider: { provider: string; orders: number; revenue_cny: number }[];
+  preset_queries: { id: string; title: string; description: string; sql: string }[];
+}
+
+export interface AdminSqlQueryResult {
+  columns: string[];
+  rows: (string | number | boolean | null)[][];
+  row_count: number;
+  truncated: boolean;
+}
+
+export interface AdminExamSummaryItem {
+  id: string;
+  title: string;
+  source: string;
+  created_at: string;
+  quality_score: number;
+  grade: string;
+  passed: boolean;
+  dimension_scores: Record<string, number>;
+  recommendations_count: number;
+  error_count: number;
+  warning_count: number;
+  attempts_count: number;
+  avg_score_710: number;
+  last_attempt_at: string;
+}
+
+export interface AdminExamCatalogResponse {
+  exams: AdminExamSummaryItem[];
+  summary: {
+    total_exams: number;
+    passed_gates_count: number;
+    avg_quality_score: number;
+    total_attempts: number;
+    skill_version: string;
+    llm_configured: boolean;
+    llm_model: string;
+  };
+}
+
+export interface AdminExamRecommendation {
+  dimension: string;
+  rule_id: string;
+  severity: string;
+  message: string;
+}
+
+export interface AdminExamDetail {
+  id: string;
+  title: string;
+  source: string;
+  created_at: string;
+  quality_score: number;
+  assessment: {
+    exam_id: string;
+    exam_title: string;
+    overall_score: number;
+    grade: string;
+    passed: boolean;
+    quality_gates: Record<string, boolean>;
+    dimensions: Record<string, { score: number; weight: number; [key: string]: unknown }>;
+    recommendations: AdminExamRecommendation[];
+  };
+  section_summary: {
+    writing_topic: string;
+    listening_counts: { long_conversations: number; passages: number; lectures: number };
+    reading_a_blanks: number;
+    reading_b_title: string;
+    reading_c_titles: string[];
+    translation_snippet: string;
+  };
+  usage_by_section: { section: string; attempts: number; avg_score_710: number }[];
+}
+
+export interface AdminExamChatAction {
+  type: "enhance_skill" | "generate_exam";
+  label: string;
+  exam_id?: string;
+  topic?: string;
+}
+
+export interface AdminExamChatResponse {
+  reply: string;
+  source: "llm" | "rule_based";
+  exam_id: string | null;
+  suggested_actions: AdminExamChatAction[];
+}
+

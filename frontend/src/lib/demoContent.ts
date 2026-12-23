@@ -86,7 +86,7 @@ export const DEMO_SCENARIOS: DemoScenario[] = [
     bestPractices: [
       {
         doText: "Highlight long complex sentences and click 'Ask Chat' for clause-by-clause breakdown.",
-        avoidText: "Don't look up every unknown word while timing yourself — save them to SRS after submitting.",
+        avoidText: "Don't look up every unknown word while timing yourself — add them to Flashcards after submitting.",
       },
       {
         doText: "Review Mistakes & SRS for 5 minutes daily so recurring error tags actually drop.",

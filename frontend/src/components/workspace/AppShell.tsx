@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   BarChart3,
   BookMarked,
@@ -8,6 +9,8 @@ import {
   Bug,
   ClipboardCheck,
   Compass,
+  Eye,
+  EyeOff,
   Headphones,
   LayoutDashboard,
   MessageSquare,
@@ -52,7 +55,7 @@ const NAV_ITEMS: { id: MainTab; label: string; icon: React.ComponentType<{ class
   { id: "listening", label: "Listening", icon: Headphones },
   { id: "reading", label: "Reading", icon: BookOpen },
   { id: "writing", label: "Writing & Trans.", icon: PenTool },
-  { id: "vocab", label: "Mistakes & SRS", icon: BookMarked },
+  { id: "vocab", label: "Mistakes & Flashcards", icon: BookMarked },
   { id: "demo", label: "Demo & Guide", icon: Compass },
 ];
 
@@ -102,6 +105,7 @@ const CHAT_WIDTH_STORAGE_KEY = "exam4cet6wai_chat_width";
 const DEMO_WIDTH_STORAGE_KEY = "exam4cet6wai_demo_width";
 const REENTRY_NAV_STORAGE_KEY = "exam4cet6wai_reentry_nav_v1";
 const MENU_POSITION_STORAGE_KEY = "exam4cet6wai_menu_position_v1";
+const MENU_HIDDEN_STORAGE_KEY = "exam4cet6wai_menu_hidden_v1";
 
 const DEFAULT_OPEN_PANELS: OpenPanels = { main: true, chat: false, demo: false };
 const DEFAULT_CHAT_WIDTH = 380;
@@ -166,6 +170,7 @@ export function AppShell() {
   const [subHint, setSubHint] = useState<string | undefined>(undefined);
   const [navHydrated, setNavHydrated] = useState(false);
   const [menuPosition, setMenuPosition] = useState<"top" | "left">("top");
+  const [menuHidden, setMenuHidden] = useState(false);
 
   // Restore last active tab, subsection & menu position (Top vs Left)
   useEffect(() => {
@@ -173,6 +178,10 @@ export function AppShell() {
       const savedPos = window.localStorage.getItem(MENU_POSITION_STORAGE_KEY);
       if (savedPos === "left" || savedPos === "top") {
         setMenuPosition(savedPos);
+      }
+      const savedHidden = window.localStorage.getItem(MENU_HIDDEN_STORAGE_KEY);
+      if (savedHidden === "1") {
+        setMenuHidden(true);
       }
       const raw = window.localStorage.getItem(REENTRY_NAV_STORAGE_KEY);
       if (raw) {
@@ -188,6 +197,18 @@ export function AppShell() {
       setNavHydrated(true);
     }
   }, []);
+
+  const toggleMenuHidden = () => {
+    setMenuHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MENU_HIDDEN_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const toggleMenuPosition = () => {
     setMenuPosition((prev) => {
@@ -670,53 +691,57 @@ export function AppShell() {
   return (
     <AudioCoordinatorProvider>
       <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
-        {/* Top Navigation Bar */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Top Utility Header (stays consistently aligned in both Top and Left menu modes) */}
+        <header className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 py-1.5">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
               Exam4CET6WAI
             </span>
             <button
               type="button"
-              onClick={toggleMenuPosition}
-              title={menuPosition === "top" ? "Flip function menu to Left sidebar" : "Flip function menu to Top bar"}
-              className="hidden lg:inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              onClick={toggleMenuHidden}
+              title={menuHidden ? "Restore function menu" : "Hide function menu area"}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                menuHidden
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              }`}
             >
-              {menuPosition === "top" ? (
+              {menuHidden ? (
                 <>
-                  <PanelLeft className="h-3.5 w-3.5" />
-                  Left Menu
+                  <Eye className="h-3.5 w-3.5" />
+                  Show Menu
                 </>
               ) : (
                 <>
-                  <PanelTop className="h-3.5 w-3.5" />
-                  Top Menu
+                  <EyeOff className="h-3.5 w-3.5" />
+                  Hide Menu
                 </>
               )}
             </button>
-            {menuPosition === "top" && (
-              <nav className="hidden xl:flex items-center gap-1">
-                {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    onClick={() => handleNavigate(id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                      activeTab === id
-                        ? id === "demo"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-indigo-50 text-indigo-700"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
-              </nav>
+            {!menuHidden && (
+              <button
+                type="button"
+                onClick={toggleMenuPosition}
+                title={menuPosition === "top" ? "Flip function menu to Left sidebar" : "Flip function menu to Top bar"}
+                className="hidden lg:inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              >
+                {menuPosition === "top" ? (
+                  <>
+                    <PanelLeft className="h-3.5 w-3.5" />
+                    Left Menu
+                  </>
+                ) : (
+                  <>
+                    <PanelTop className="h-3.5 w-3.5" />
+                    Top Menu
+                  </>
+                )}
+              </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {/* Desktop 3-Panel Minimize / Restore Controls */}
             <div
               className="hidden lg:flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5"
@@ -893,6 +918,18 @@ export function AppShell() {
               <span className="hidden sm:inline">Report</span>
             </button>
 
+            {/* Dedicated Admin Console Link (visible to admins) */}
+            {authUser?.authenticated && !authUser.is_guest && authUser.permissions?.includes("rbac:manage") && (
+              <Link
+                href="/admin"
+                title="Open Full Admin Console & Data Analysis"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <Shield className="h-3.5 w-3.5 text-amber-300" />
+                <span>Admin</span>
+              </Link>
+            )}
+
             {/* Account / Sign In & RBAC Button */}
             <button
               type="button"
@@ -926,29 +963,33 @@ export function AppShell() {
           </div>
         </header>
 
-        {/* Secondary Nav Strip (for viewports where top nav wraps or mobile when menu is left) */}
-        <div
-          className={`flex ${
-            menuPosition === "left" ? "lg:hidden" : "xl:hidden"
-          } overflow-x-auto border-b border-slate-200 bg-white px-2 py-1.5 gap-1`}
-        >
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => handleNavigate(id)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                activeTab === id
-                  ? id === "demo"
-                    ? "bg-emerald-600 text-white"
-                    : "bg-indigo-600 text-white"
-                  : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Dedicated Top Function Menu Strip (shown on all screens in Top mode, and mobile/tablet in Left mode) */}
+        {!menuHidden && (
+          <nav
+            aria-label="Function menu"
+            className={`flex ${
+              menuPosition === "left" ? "lg:hidden" : ""
+            } shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-4 py-1.5`}
+          >
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleNavigate(id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === id
+                    ? id === "demo"
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                      : "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
 
         {/* Mobile 3-Panel Switcher (< lg) */}
         <div className="flex lg:hidden items-center gap-1 border-b border-slate-200 bg-slate-100 px-2 py-1.5">
@@ -979,8 +1020,8 @@ export function AppShell() {
 
         {/* Desktop 3-Panel Workspace (lg+) */}
         <div ref={workspaceRef} className="hidden lg:flex flex-1 overflow-hidden">
-          {/* Optional Left Function Sidebar (when flipped to Left) */}
-          {menuPosition === "left" && (
+          {/* Optional Left Function Sidebar (when flipped to Left and not hidden) */}
+          {!menuHidden && menuPosition === "left" && (
             <aside className="flex w-48 shrink-0 flex-col justify-between border-r border-slate-200 bg-white p-2.5 overflow-y-auto">
               <nav className="space-y-1">
                 {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
