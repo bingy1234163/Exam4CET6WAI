@@ -4,10 +4,11 @@ import React, { useEffect, useState } from "react";
 import { BookOpen, Loader2, Pause, Play, Sparkles, Square, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { ErrorReplayPanel } from "@/components/practice/ErrorReplayPanel";
 import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
-import type { ChatContextPayload, SimilarPracticeResponse } from "@/lib/types";
+import type { ChatContextPayload, MainTab, SimilarPracticeResponse } from "@/lib/types";
 
 interface Props {
   examId: string;
@@ -16,6 +17,7 @@ interface Props {
   initialSubsection?: string;
   onAskChat: (prompt: string, patch?: Partial<ChatContextPayload>) => void;
   onSubmitted: () => void;
+  onNavigateArea?: (tab: MainTab, subHint?: string) => void;
 }
 
 export function ReadingTrainer({
@@ -24,12 +26,14 @@ export function ReadingTrainer({
   initialSubsection,
   onAskChat,
   onSubmitted,
+  onNavigateArea,
 }: Props) {
   const [sub, setSub] = useState<"reading_a_banked_cloze" | "reading_b_matching" | "reading_c_careful">(
     initialSubsection === "reading_b_matching" || initialSubsection === "reading_c_careful"
       ? initialSubsection
       : "reading_a_banked_cloze"
   );
+  const [showErrorReplay, setShowErrorReplay] = useState(false);
   const [passageIdx, setPassageIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<
@@ -273,13 +277,14 @@ export function ReadingTrainer({
             <button
               key={key}
               onClick={() => {
+                setShowErrorReplay(false);
                 setSub(key);
                 setSimilarItem(null);
                 setFeedback({});
                 setScoreBanner("");
               }}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                sub === key
+                !showErrorReplay && sub === key
                   ? "bg-indigo-600 text-white"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
@@ -287,6 +292,20 @@ export function ReadingTrainer({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              audio.stop();
+              setShowErrorReplay((v) => !v);
+            }}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+              showErrorReplay
+                ? "bg-rose-600 text-white"
+                : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+            }`}
+          >
+            Error Replay
+          </button>
         </div>
 
         {highlighted && (
@@ -333,6 +352,39 @@ export function ReadingTrainer({
         )}
       </div>
 
+      {showErrorReplay ? (
+        <ErrorReplayPanel
+          section="reading"
+          title="Reading · Error Replay"
+          onRefreshParent={onSubmitted}
+          onAskChat={(prompt, extra) => onAskChat(prompt, extra)}
+          onPracticeSimilar={(_sec, subsection) => {
+            if (
+              subsection === "reading_a_banked_cloze" ||
+              subsection === "reading_b_matching" ||
+              subsection === "reading_c_careful"
+            ) {
+              setSub(subsection);
+            }
+            setShowErrorReplay(false);
+          }}
+          onNavigateArea={(tab, hint) => {
+            if (tab === "reading") {
+              if (
+                hint === "reading_a_banked_cloze" ||
+                hint === "reading_b_matching" ||
+                hint === "reading_c_careful"
+              ) {
+                setSub(hint);
+              }
+              setShowErrorReplay(false);
+            } else {
+              onNavigateArea?.(tab, hint);
+            }
+          }}
+        />
+      ) : (
+        <>
       {scoreBanner && (
         <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800">
           {scoreBanner}
@@ -729,6 +781,8 @@ export function ReadingTrainer({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

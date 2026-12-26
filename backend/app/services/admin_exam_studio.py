@@ -93,7 +93,12 @@ def list_admin_exams(conn: sqlite3.Connection) -> Dict[str, Any]:
     ).fetchall()
     stats_map = _exam_attempt_stats(conn)
     _, skill_version = _load_skill_text()
-    llm_cfg = resolve_llm_config() or {}
+    resolved_llm = resolve_llm_config()
+    llm_model = (
+        resolved_llm[3]
+        if isinstance(resolved_llm, tuple) and len(resolved_llm) >= 4 and resolved_llm[3]
+        else (resolved_llm.get("model") if isinstance(resolved_llm, dict) else None)
+    ) or "offline"
 
     exams_out: List[Dict[str, Any]] = []
     passed_count = 0
@@ -150,7 +155,7 @@ def list_admin_exams(conn: sqlite3.Connection) -> Dict[str, Any]:
             "total_attempts": total_attempts,
             "skill_version": skill_version,
             "llm_configured": is_llm_configured(),
-            "llm_model": llm_cfg.get("model") or "offline",
+            "llm_model": llm_model,
         },
     }
 

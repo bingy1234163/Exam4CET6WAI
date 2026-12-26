@@ -138,6 +138,45 @@ export function DashboardPanel({
         </div>
       )}
 
+      {/* Congratulations Banner when Final Target is Already Achieved */}
+      {(roi.milestone.goal_reached || roi.milestone.current_score >= profile.target_score) && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-emerald-950">
+              Congratulations! You achieved your Final Target of {profile.target_score} (Latest Score: {roi.milestone.current_score})!
+            </h2>
+            <p className="text-xs text-emerald-800 mt-0.5">
+              Update your Final Goal to {roi.milestone.next_level_target} to unlock the next CET-6 study plan tier.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onUpdateGoal(roi.milestone.next_level_target, examDate);
+                  setTargetScore(roi.milestone.next_level_target);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {saving ? "Updating..." : `Update Final Target to ${roi.milestone.next_level_target}`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingGoal(true)}
+              className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              Custom Goal
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Goal & Milestone Header */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">

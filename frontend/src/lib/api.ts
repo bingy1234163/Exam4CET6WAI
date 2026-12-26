@@ -12,6 +12,8 @@ import type {
   ChatContextPayload,
   ChatHistoryBundle,
   ChatMessage,
+  ErrorReplayListResponse,
+  ErrorReplaySubmitResponse,
   IssueReport,
   MistakeItem,
   MockExamReport,
@@ -122,7 +124,43 @@ export const api = {
   getMockHistory: () => request<{ attempts: MockHistoryItem[] }>("/api/mock/history"),
 
   listExams: () =>
-    request<{ exams: { id: string; title: string; source: string; quality_score: number }[] }>("/api/exams"),
+    request<{
+      exams: {
+        id: string;
+        title: string;
+        source: string;
+        category?: "oob" | "custom";
+        quality_score: number;
+        created_at?: string;
+      }[];
+    }>("/api/exams"),
+  generateCustomExam: (body: {
+    prompt: string;
+    title?: string;
+    focus_section?: "full" | "listening" | "reading" | "writing" | "translation";
+    difficulty?: "foundation" | "standard" | "challenging";
+    mode?: "auto" | "llm" | "offline";
+  }) =>
+    request<{
+      exam: {
+        id: string;
+        title: string;
+        source: string;
+        category: "custom";
+        quality_score: number;
+        created_at: string;
+      };
+      used_mode: string;
+      fallback_note?: string;
+      assessment: {
+        overall_score: number;
+        passed_gates?: number;
+        total_gates?: number;
+      };
+    }>("/api/exams/generate-custom", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getExam: (examId: string) => request<{ id: string; title: string; quality_score: number; payload: any }>(`/api/exams/${examId}`),
 
@@ -185,18 +223,41 @@ export const api = {
     request<RubricResult>("/api/practice/grade-translation", { method: "POST", body: JSON.stringify(body) }),
 
   listMistakes: () => request<{ mistakes: MistakeItem[] }>("/api/mistakes"),
+  listErrorReplay: (params?: {
+    section?: string;
+    subsection?: string;
+    order?: "desc" | "asc";
+    range_days?: number;
+    date_from?: string;
+    date_to?: string;
+    include_scheduled?: boolean;
+    include_resolved?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.section) qs.set("section", params.section);
+    if (params?.subsection) qs.set("subsection", params.subsection);
+    if (params?.order) qs.set("order", params.order);
+    if (params?.range_days !== undefined) qs.set("range_days", String(params.range_days));
+    if (params?.date_from) qs.set("date_from", params.date_from);
+    if (params?.date_to) qs.set("date_to", params.date_to);
+    if (params?.include_scheduled) qs.set("include_scheduled", "true");
+    if (params?.include_resolved) qs.set("include_resolved", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ErrorReplayListResponse>(`/api/error-replay${suffix}`);
+  },
   redrillMistake: (id: string, selected_answer: string) =>
-    request<{
-      id: string;
-      is_correct: boolean;
-      correct_answer: string;
-      explanation: string;
-      consecutive_correct: number;
-      mastered: boolean;
-    }>(`/api/mistakes/${id}/redrill`, {
+    request<ErrorReplaySubmitResponse>(`/api/mistakes/${id}/redrill`, {
       method: "POST",
       body: JSON.stringify({ selected_answer }),
     }),
+  resolveMistake: (id: string, resolved = true) =>
+    request<{ id: string; resolved: boolean; mastered: boolean; resolved_at: string }>(
+      `/api/mistakes/${id}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ resolved }),
+      }
+    ),
 
   listVocab: () => request<{ cards: VocabCard[] }>("/api/vocab"),
   saveVocab: (body: {
@@ -257,6 +318,11 @@ export const api = {
       { method: "POST", body: JSON.stringify({ csv_text, deck_id }) }
     ),
   flashcardsStats: () => request<import("./types").FlashcardStats>("/api/flashcards/stats"),
+  flashcardsFunPack: (topic: string, count = 8) =>
+    request<import("./types").FunPackResponse>("/api/flashcards/fun-pack", {
+      method: "POST",
+      body: JSON.stringify({ topic, count }),
+    }),
 
   getChatHistory: (activeTab?: string, recentChats = 2) => {
     const params = new URLSearchParams();
@@ -528,6 +594,25 @@ export const api = {
       }
     ),
   adminGetAnalytics: () => request<AdminAnalyticsOverview>("/api/admin/analytics"),
+  adminSearchLogs: (opts?: { q?: string; level?: string; status_min?: number; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set("q", opts.q);
+    if (opts?.level) params.set("level", opts.level);
+    if (opts?.status_min !== undefined) params.set("status_min", String(opts.status_min));
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return request<import("./types").AdminLogsResponse>(`/api/admin/logs${qs ? `?${qs}` : ""}`);
+  },
+  adminToggleLogMonitor: (enabled: boolean) =>
+    request<{ enabled: boolean; auto_issues_created: number }>("/api/admin/logs/monitor", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  adminCreateIssueFromLog: (entry: import("./types").AdminLogEntry) =>
+    request<{ id: string; deduplicated: boolean }>("/api/admin/logs/create-issue", {
+      method: "POST",
+      body: JSON.stringify(entry),
+    }),
   adminRunAnalyticsQuery: (sql: string, max_rows = 200) =>
     request<AdminSqlQueryResult>("/api/admin/analytics/query", {
       method: "POST",
@@ -581,4 +666,182 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // Scoring Hub (Self-Scoring + Score by Action / Section / Period)
+  getScoringOverview: () =>
+    request<import("./types").ScoringOverview>("/api/scoring/overview"),
+  saveSelfScore: (body: {
+    label?: string;
+    listening_a: number;
+    listening_b: number;
+    listening_c: number;
+    reading_a: number;
+    reading_b: number;
+    reading_c: number;
+    writing_raw: number;
+    translation_raw: number;
+    note?: string;
+  }) =>
+    request<{
+      self_score: import("./types").SelfScoreEntry;
+      overview: import("./types").ScoringOverview;
+    }>("/api/scoring/self-score", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteSelfScore: (scoreId: string) =>
+    request<{ deleted: boolean; overview: import("./types").ScoringOverview }>(
+      `/api/scoring/self-score/${encodeURIComponent(scoreId)}`,
+      { method: "DELETE" }
+    ),
+
+  // Multiplayer Arena
+  mpListRooms: () =>
+    request<{ rooms: import("./types").MpOpenRoom[] }>("/api/multiplayer/rooms"),
+  mpCreateRoom: (body: {
+    mode: "word_battle" | "mcq_duel";
+    topic: string;
+    display_name: string;
+    include_bot?: boolean;
+  }) =>
+    request<import("./types").MpRoomState>("/api/multiplayer/rooms", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mpGetRoom: (code: string) =>
+    request<import("./types").MpRoomState>(`/api/multiplayer/rooms/${encodeURIComponent(code)}`),
+  mpJoinRoom: (code: string, display_name: string) =>
+    request<import("./types").MpRoomState>(`/api/multiplayer/rooms/${encodeURIComponent(code)}/join`, {
+      method: "POST",
+      body: JSON.stringify({ display_name }),
+    }),
+  mpStartRoom: (code: string) =>
+    request<import("./types").MpRoomState>(`/api/multiplayer/rooms/${encodeURIComponent(code)}/start`, {
+      method: "POST",
+    }),
+  mpAnswerRoom: (code: string, body: { question_index: number; choice: string; elapsed_ms: number }) =>
+    request<{
+      already_answered: boolean;
+      is_correct: boolean;
+      points_earned: number;
+      correct_answer: string;
+      explanation: string;
+      room: import("./types").MpRoomState;
+    }>(`/api/multiplayer/rooms/${encodeURIComponent(code)}/answer`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mpCreateChallenge: (body: { mode: "word_battle" | "mcq_duel"; topic: string; display_name: string }) =>
+    request<import("./types").MpChallengeState>("/api/multiplayer/challenges", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mpGetChallenge: (code: string) =>
+    request<import("./types").MpChallengeState>(`/api/multiplayer/challenges/${encodeURIComponent(code)}`),
+  mpSubmitChallenge: (
+    code: string,
+    body: { display_name: string; answers: Record<string, string>; duration_sec: number }
+  ) =>
+    request<{
+      score: number;
+      correct: number;
+      total: number;
+      accuracy: number;
+      review: { index: number; picked: string; answer: string; is_correct: boolean; explanation: string }[];
+      challenge: import("./types").MpChallengeState;
+    }>(`/api/multiplayer/challenges/${encodeURIComponent(code)}/submit`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mpLeaderboard: () =>
+    request<import("./types").MpLeaderboardResponse>("/api/multiplayer/leaderboard"),
+  mpCreateSquad: (body: { name: string; display_name: string; weekly_goal_points?: number }) =>
+    request<import("./types").MpLeaderboardResponse>("/api/multiplayer/squads", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mpJoinSquad: (code: string, display_name: string) =>
+    request<import("./types").MpLeaderboardResponse>(
+      `/api/multiplayer/squads/${encodeURIComponent(code)}/join`,
+      {
+        method: "POST",
+        body: JSON.stringify({ display_name }),
+      }
+    ),
+
+  // WAI Society & Ecosystem
+  societyWallet: () =>
+    request<import("./types").SocietyWallet>("/api/society/wallet"),
+  societyListings: (params?: { category?: string; trade_mode?: string; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.category && params.category !== "all") sp.set("category", params.category);
+    if (params?.trade_mode && params.trade_mode !== "all") sp.set("trade_mode", params.trade_mode);
+    if (params?.q) sp.set("q", params.q);
+    const qs = sp.toString();
+    return request<{ listings: import("./types").SocietyListing[] }>(
+      `/api/society/listings${qs ? `?${qs}` : ""}`
+    );
+  },
+  societyCreateListing: (body: {
+    seller_name: string;
+    app_scope?: string;
+    category: import("./types").SocietyListing["category"];
+    trade_mode: import("./types").SocietyListing["trade_mode"];
+    title: string;
+    description: string;
+    price_coins?: number;
+    price_cash?: number;
+    cash_currency?: "CNY" | "USD";
+    exchange_want?: string;
+    payload_note?: string;
+  }) =>
+    request<{
+      listing: import("./types").SocietyListing;
+      listings: import("./types").SocietyListing[];
+    }>("/api/society/listings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  societyAcquireListing: (
+    listingId: string,
+    body: {
+      buyer_name: string;
+      exchange_offer?: string;
+      payment_method?: "coins" | "wechat_sandbox" | "alipay_sandbox";
+    }
+  ) =>
+    request<{
+      inventory_id: string;
+      wallet: import("./types").SocietyWallet;
+      listings: import("./types").SocietyListing[];
+    }>(`/api/society/listings/${encodeURIComponent(listingId)}/acquire`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  societyChatList: (channel: string) =>
+    request<import("./types").SocietyChatResponse>(
+      `/api/society/chat?channel=${encodeURIComponent(channel)}`
+    ),
+  societyChatPost: (body: { channel: string; display_name: string; content: string }) =>
+    request<import("./types").SocietyChatResponse>("/api/society/chat", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  societyPostsList: () =>
+    request<{ posts: import("./types").SocietyPost[] }>("/api/society/posts"),
+  societyCreatePost: (body: {
+    display_name: string;
+    tag: string;
+    title: string;
+    body: string;
+  }) =>
+    request<{ posts: import("./types").SocietyPost[] }>("/api/society/posts", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  societyLikePost: (postId: string) =>
+    request<{ posts: import("./types").SocietyPost[] }>(
+      `/api/society/posts/${encodeURIComponent(postId)}/like`,
+      { method: "POST" }
+    ),
 };

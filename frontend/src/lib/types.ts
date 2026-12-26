@@ -1,10 +1,14 @@
 export type MainTab =
   | "dashboard"
   | "mock"
+  | "custom_exam"
+  | "scoring"
+  | "arena"
   | "analytics"
   | "listening"
   | "reading"
   | "writing"
+  | "errors"
   | "vocab"
   | "demo";
 
@@ -55,6 +59,8 @@ export interface AreaPdcaSummary {
     current_score: number;
     next_level_target: number;
     final_target: number;
+    original_goal?: number;
+    goal_reached?: boolean;
     score_gap: number;
     progress_pct: number;
   };
@@ -123,6 +129,8 @@ export interface PdcaRoiResponse {
     current_score: number;
     next_level_target: number;
     final_target: number;
+    original_goal?: number;
+    goal_reached?: boolean;
     score_gap: number;
     progress_pct: number;
   };
@@ -179,6 +187,9 @@ export interface ScoreAnalytics {
     next_level_target: number;
     gap_to_next_target: number;
     final_target: number;
+    original_goal?: number;
+    goal_reached?: boolean;
+    suggested_final_target?: number;
     attempts_count: number;
   };
   timeline: {
@@ -279,6 +290,51 @@ export interface FlashcardStats {
   days_until_exam: number;
   recommended_new_per_day: number;
   forecast_14d: { date: string; due: number }[];
+}
+
+export interface FunPackWord {
+  word: string;
+  phonetic?: string;
+  pos?: string;
+  meaning: string;
+  meaning_en?: string;
+  sentence?: string;
+}
+
+export interface FunPackResponse {
+  topic: string;
+  source: string;
+  presets: { id: string; label: string }[];
+  words: FunPackWord[];
+  story: string;
+}
+
+export interface AdminLogEntry {
+  timestamp: string;
+  level: string;
+  service: string;
+  message: string;
+  method: string;
+  path: string;
+  status_code: number | null;
+  duration_ms: number | null;
+  user_id: string;
+  error: string;
+  traceback: string;
+  issue_id?: string;
+}
+
+export interface AdminLogsResponse {
+  entries: AdminLogEntry[];
+  summary: {
+    total_buffered: number;
+    matched: number;
+    error_count: number;
+    warn_count: number;
+    log_file_path: string;
+    auto_monitor_enabled?: boolean;
+    auto_issues_created?: number;
+  };
 }
 
 export interface ChatContextPayload {
@@ -508,6 +564,16 @@ export interface NotificationSettings {
   mobile_webhook_url: string;
   notify_on_p0_p1: boolean;
   notify_on_pr_ready: boolean;
+  notify_on_auto_log?: boolean;
+  auto_log_slack?: boolean;
+  auto_log_email?: boolean;
+  auto_log_mobile?: boolean;
+  auto_log_wechat?: boolean;
+  notify_on_manual_report?: boolean;
+  manual_report_slack?: boolean;
+  manual_report_email?: boolean;
+  manual_report_mobile?: boolean;
+  manual_report_wechat?: boolean;
   updated_at: string;
   recent_logs: NotificationLogEntry[];
 }
@@ -684,4 +750,296 @@ export interface AdminExamChatResponse {
   exam_id: string | null;
   suggested_actions: AdminExamChatAction[];
 }
+
+export interface ErrorReplayRelatedArea {
+  label: string;
+  tab: MainTab;
+  section: string;
+  subsection: string;
+  reason: string;
+}
+
+export interface ErrorReplayItem {
+  id: string;
+  exam_id: string;
+  exam_title: string;
+  section: string;
+  subsection: string;
+  question_number: number;
+  prompt_snippet: string;
+  original_stem: string;
+  options: Record<string, string>;
+  source_text: string;
+  item_title: string;
+  user_answer: string;
+  correct_answer: string;
+  error_type: string;
+  explanation: string;
+  key_phrase: string;
+  search_strategy: string;
+  hint: {
+    analysis: string;
+    skill_hint: string;
+    focus_stem?: string;
+  };
+  takeaway: string;
+  related_areas: ErrorReplayRelatedArea[];
+  audio_ref: Record<string, unknown>;
+  consecutive_correct: number;
+  mastered: boolean;
+  resolved: boolean;
+  next_review_at: string;
+  last_reviewed_at: string;
+  days_until_review: number;
+  replay_status: "due" | "scheduled" | "resolved";
+  created_at: string;
+}
+
+export interface ErrorReplayListResponse {
+  items: ErrorReplayItem[];
+  counts: {
+    due: number;
+    scheduled: number;
+    resolved: number;
+    total_in_range: number;
+  };
+  order: "desc" | "asc";
+  range_days: number | null;
+}
+
+export interface ErrorReplaySubmitResponse {
+  id: string;
+  is_correct: boolean;
+  selected_answer: string;
+  correct_answer: string;
+  explanation: string;
+  key_phrase: string;
+  search_strategy: string;
+  takeaway: string;
+  related_areas: ErrorReplayRelatedArea[];
+  consecutive_correct: number;
+  mastered: boolean;
+  resolved: boolean;
+  next_review_at: string;
+  can_resolve: boolean;
+}
+
+export interface SelfScoreEntry {
+  id: string;
+  user_id: string;
+  label: string;
+  listening_a: number;
+  listening_b: number;
+  listening_c: number;
+  reading_a: number;
+  reading_b: number;
+  reading_c: number;
+  writing_raw: number;
+  translation_raw: number;
+  listening_score: number;
+  reading_score: number;
+  writing_score: number;
+  translation_score: number;
+  total_score_710: number;
+  note: string;
+  created_at: string;
+}
+
+export interface ScoringOverview {
+  summary: {
+    total_points: number;
+    points_today: number;
+    points_7d: number;
+    latest_exam_score: number;
+    latest_self_score: number | null;
+    target_score: number;
+    level: string;
+    next_level: string;
+    next_level_points: number;
+    points_to_next: number;
+    progress_pct: number;
+  };
+  by_action: {
+    action: string;
+    label: string;
+    count: number;
+    points_per: number;
+    points: number;
+    share_pct: number;
+    tab: string;
+  }[];
+  by_section: {
+    section: string;
+    label: string;
+    actions_count: number;
+    points: number;
+    tab: string;
+  }[];
+  by_period: {
+    period: string;
+    label: string;
+    points: number;
+  }[];
+  self_scores: SelfScoreEntry[];
+}
+
+export interface MpRoomPlayer {
+  rank: number;
+  user_id: string;
+  display_name: string;
+  is_bot: boolean;
+  score: number;
+  correct_count: number;
+  answered_count: number;
+  streak: number;
+  finished: boolean;
+}
+
+export interface MpQuestion {
+  index: number;
+  prompt: string;
+  sub_hint?: string;
+  options: Record<string, string>;
+  answer?: string;
+  answer_text?: string;
+  explanation?: string;
+}
+
+export interface MpRoomState {
+  code: string;
+  mode: "word_battle" | "mcq_duel";
+  topic: string;
+  host_user_id: string;
+  status: "waiting" | "active" | "finished";
+  round_seconds: number;
+  total_questions: number;
+  created_at: string;
+  started_at: string;
+  players: MpRoomPlayer[];
+  questions: MpQuestion[];
+  my_answers: Record<string, { choice: string; is_correct: boolean; points: number }>;
+}
+
+export interface MpOpenRoom {
+  code: string;
+  mode: string;
+  topic: string;
+  status: string;
+  created_at: string;
+  player_count: number;
+}
+
+export interface MpChallengeState {
+  code: string;
+  creator_name: string;
+  mode: "word_battle" | "mcq_duel";
+  topic: string;
+  total_questions: number;
+  questions: MpQuestion[];
+  attempts: {
+    user_id: string;
+    display_name: string;
+    score: number;
+    correct: number;
+    total: number;
+    accuracy: number;
+    duration_sec: number;
+    submitted_at: string;
+  }[];
+  created_at: string;
+}
+
+export interface MpLeaderboardResponse {
+  leaderboard: {
+    rank: number;
+    user_id: string;
+    display_name: string;
+    weekly_points: number;
+    total_points: number;
+    arena_points: number;
+    arena_games: number;
+    level: string;
+    is_me: boolean;
+  }[];
+  squads: {
+    code: string;
+    name: string;
+    weekly_goal_points: number;
+    team_points: number;
+    progress_pct: number;
+    members: { user_id: string; display_name: string; weekly_points: number }[];
+  }[];
+}
+
+export interface SocietyListing {
+  id: string;
+  seller_user_id: string;
+  seller_name: string;
+  app_scope: string;
+  category: "flashcard_deck" | "custom_exam" | "utility" | "gaming_item" | "score_bounty" | "other";
+  trade_mode: "free" | "coins" | "exchange" | "cash";
+  title: string;
+  description: string;
+  price_coins: number;
+  price_cash: number;
+  cash_currency: "CNY" | "USD";
+  exchange_want: string;
+  payload_note: string;
+  claims_count: number;
+  status: string;
+  created_at: string;
+}
+
+export interface SocietyWallet {
+  balance_coins: number;
+  welcome_bonus: number;
+  action_points_coins: number;
+  arena_coins: number;
+  marketplace_earned: number;
+  marketplace_spent: number;
+  ledger: {
+    id: string;
+    delta_coins: number;
+    currency: string;
+    cash_amount: number;
+    reason: string;
+    created_at: string;
+  }[];
+  inventory: {
+    id: string;
+    listing_id: string;
+    title: string;
+    category: string;
+    trade_mode: string;
+    seller_name: string;
+    payload_note: string;
+    exchange_offer: string;
+    acquired_at: string;
+  }[];
+}
+
+export interface SocietyChatResponse {
+  channel: string;
+  channels: { id: string; label: string; desc: string }[];
+  messages: {
+    id: string;
+    channel: string;
+    user_id: string;
+    display_name: string;
+    content: string;
+    created_at: string;
+  }[];
+}
+
+export interface SocietyPost {
+  id: string;
+  user_id: string;
+  display_name: string;
+  tag: string;
+  title: string;
+  body: string;
+  likes: number;
+  created_at: string;
+}
+
 

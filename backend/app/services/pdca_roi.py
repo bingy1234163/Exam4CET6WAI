@@ -187,7 +187,11 @@ def get_roi_recommendation(conn: sqlite3.Connection, user_id: str = "default-use
         (user_id,),
     ).fetchone()["c"]
 
-    current_score = int(user["estimated_score"]) if user else 398
+    current_score = (
+        int(latest["total_score_710"])
+        if latest and latest["total_score_710"] is not None
+        else (int(user["estimated_score"]) if user else 398)
+    )
     final_target = int(user["target_score"]) if user else 425
     pdca_stage = user["pdca_stage"] if user else "PLAN"
 

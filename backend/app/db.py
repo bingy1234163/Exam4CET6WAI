@@ -268,6 +268,154 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS self_scores (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    listening_a INTEGER NOT NULL DEFAULT 0,
+    listening_b INTEGER NOT NULL DEFAULT 0,
+    listening_c INTEGER NOT NULL DEFAULT 0,
+    reading_a INTEGER NOT NULL DEFAULT 0,
+    reading_b INTEGER NOT NULL DEFAULT 0,
+    reading_c INTEGER NOT NULL DEFAULT 0,
+    writing_raw REAL NOT NULL DEFAULT 0,
+    translation_raw REAL NOT NULL DEFAULT 0,
+    listening_score REAL NOT NULL DEFAULT 0,
+    reading_score REAL NOT NULL DEFAULT 0,
+    writing_score REAL NOT NULL DEFAULT 0,
+    translation_score REAL NOT NULL DEFAULT 0,
+    total_score_710 INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mp_rooms (
+    code TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    host_user_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    questions_json TEXT NOT NULL,
+    round_seconds INTEGER NOT NULL DEFAULT 15,
+    created_at TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS mp_room_players (
+    room_code TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    score INTEGER NOT NULL DEFAULT 0,
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    answered_count INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0,
+    answers_json TEXT NOT NULL DEFAULT '{}',
+    finished INTEGER NOT NULL DEFAULT 0,
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (room_code, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS mp_challenges (
+    code TEXT PRIMARY KEY,
+    creator_user_id TEXT NOT NULL,
+    creator_name TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    questions_json TEXT NOT NULL,
+    creator_score INTEGER NOT NULL DEFAULT 0,
+    creator_accuracy INTEGER NOT NULL DEFAULT 0,
+    attempts_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mp_squads (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    weekly_goal_points INTEGER NOT NULL DEFAULT 1000,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mp_squad_members (
+    squad_code TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (squad_code, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS society_wallets (
+    user_id TEXT PRIMARY KEY,
+    bonus_coins INTEGER NOT NULL DEFAULT 200,
+    spent_coins INTEGER NOT NULL DEFAULT 0,
+    earned_coins INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS society_ledger (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    delta_coins INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'WAI',
+    cash_amount REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    ref_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS society_listings (
+    id TEXT PRIMARY KEY,
+    seller_user_id TEXT NOT NULL,
+    seller_name TEXT NOT NULL,
+    app_scope TEXT NOT NULL DEFAULT 'all',
+    category TEXT NOT NULL,
+    trade_mode TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    price_coins INTEGER NOT NULL DEFAULT 0,
+    price_cash REAL NOT NULL DEFAULT 0,
+    cash_currency TEXT NOT NULL DEFAULT 'CNY',
+    exchange_want TEXT NOT NULL DEFAULT '',
+    payload_note TEXT NOT NULL DEFAULT '',
+    claims_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS society_inventory (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    listing_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    trade_mode TEXT NOT NULL,
+    seller_name TEXT NOT NULL,
+    payload_note TEXT NOT NULL DEFAULT '',
+    exchange_offer TEXT NOT NULL DEFAULT '',
+    acquired_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS society_chat_messages (
+    id TEXT PRIMARY KEY,
+    channel TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS society_posts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    likes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -349,6 +497,30 @@ def init_db(db_path: Optional[Path] = None) -> None:
             ("last_review_at", "ALTER TABLE vocab_cards ADD COLUMN last_review_at TEXT NOT NULL DEFAULT ''"),
         ]:
             if col_name not in vc_cols:
+                conn.execute(ddl)
+        mistake_cols = {row["name"] for row in conn.execute("PRAGMA table_info(mistakes)").fetchall()}
+        for col_name, ddl in [
+            ("next_review_at", "ALTER TABLE mistakes ADD COLUMN next_review_at TEXT NOT NULL DEFAULT ''"),
+            ("last_reviewed_at", "ALTER TABLE mistakes ADD COLUMN last_reviewed_at TEXT NOT NULL DEFAULT ''"),
+            ("resolved", "ALTER TABLE mistakes ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0"),
+            ("resolved_at", "ALTER TABLE mistakes ADD COLUMN resolved_at TEXT NOT NULL DEFAULT ''"),
+        ]:
+            if col_name not in mistake_cols:
+                conn.execute(ddl)
+        notif_cols = {row["name"] for row in conn.execute("PRAGMA table_info(notification_settings)").fetchall()}
+        for col_name, ddl in [
+            ("notify_on_auto_log", "ALTER TABLE notification_settings ADD COLUMN notify_on_auto_log INTEGER NOT NULL DEFAULT 1"),
+            ("auto_log_slack", "ALTER TABLE notification_settings ADD COLUMN auto_log_slack INTEGER NOT NULL DEFAULT 1"),
+            ("auto_log_email", "ALTER TABLE notification_settings ADD COLUMN auto_log_email INTEGER NOT NULL DEFAULT 1"),
+            ("auto_log_mobile", "ALTER TABLE notification_settings ADD COLUMN auto_log_mobile INTEGER NOT NULL DEFAULT 0"),
+            ("auto_log_wechat", "ALTER TABLE notification_settings ADD COLUMN auto_log_wechat INTEGER NOT NULL DEFAULT 0"),
+            ("notify_on_manual_report", "ALTER TABLE notification_settings ADD COLUMN notify_on_manual_report INTEGER NOT NULL DEFAULT 1"),
+            ("manual_report_slack", "ALTER TABLE notification_settings ADD COLUMN manual_report_slack INTEGER NOT NULL DEFAULT 1"),
+            ("manual_report_email", "ALTER TABLE notification_settings ADD COLUMN manual_report_email INTEGER NOT NULL DEFAULT 1"),
+            ("manual_report_mobile", "ALTER TABLE notification_settings ADD COLUMN manual_report_mobile INTEGER NOT NULL DEFAULT 0"),
+            ("manual_report_wechat", "ALTER TABLE notification_settings ADD COLUMN manual_report_wechat INTEGER NOT NULL DEFAULT 0"),
+        ]:
+            if col_name not in notif_cols:
                 conn.execute(ddl)
         _seed_if_empty(conn)
         conn.commit()

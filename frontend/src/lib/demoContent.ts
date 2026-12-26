@@ -152,13 +152,22 @@ export function getAreaAssistConfig(tab: MainTab): AreaAssistConfig {
       return { areaLabel: "Reading", scenario: byId.s3 };
     case "writing":
       return { areaLabel: "Writing & Translation", scenario: byId.s4 };
-    case "vocab":
+    case "errors":
       return {
-        areaLabel: "Mistakes & SRS",
+        areaLabel: "Error Replay",
         scenario: byId.s3,
         extraChecklist: [
-          "Clear due SRS cards first before starting new mock sections.",
-          "Click 'Drill in Chat' on any unmastered mistake to generate a 1-question check.",
+          "Replay original missed questions with your previous error highlighted.",
+          "Use Hint for analysis & skills cues, then Mark Resolved once mastered.",
+        ],
+      };
+    case "vocab":
+      return {
+        areaLabel: "FlashCard",
+        scenario: byId.s3,
+        extraChecklist: [
+          "Clear due FlashCard reviews first before starting new mock sections.",
+          "Use Smart Flip, Context Cloze, Listening Dictation, and Quick Recall modes.",
         ],
       };
     case "analytics":
@@ -178,6 +187,21 @@ export function getAreaAssistConfig(tab: MainTab): AreaAssistConfig {
           "Run a full 4-section simulation (Timed 130m or Flexible) to benchmark all 710 points together.",
           "Use the 5-part Feedback Report (Analysis, Priority, Material, Methodology, Target) to launch micro-drills.",
         ],
+      };
+    case "arena":
+      return {
+        areaLabel: "Multiplayer Arena",
+        scenario: byId.s1,
+      };
+    case "scoring":
+      return {
+        areaLabel: "Scoring & Self-Scoring",
+        scenario: byId.s1,
+      };
+    case "custom_exam":
+      return {
+        areaLabel: "Custom Exam Generator",
+        scenario: byId.s1,
       };
     case "dashboard":
     case "demo":

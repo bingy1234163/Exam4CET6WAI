@@ -4,10 +4,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Headphones, Loader2, MessageSquare, Pause, Play, Repeat, Square, Users, Volume2 } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { ErrorReplayPanel } from "@/components/practice/ErrorReplayPanel";
 import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
 import { useAudioCoordinator } from "@/lib/audio";
-import type { ChatContextPayload, SimilarPracticeResponse } from "@/lib/types";
+import type { ChatContextPayload, MainTab, SimilarPracticeResponse } from "@/lib/types";
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -66,6 +67,7 @@ interface Props {
   onSyncContext: (patch: Partial<ChatContextPayload>) => void;
   onAskChat: (prompt: string, patch?: Partial<ChatContextPayload>) => void;
   onSubmitted: () => void;
+  onNavigateArea?: (tab: MainTab, subHint?: string) => void;
 }
 
 export function ListeningStudio({
@@ -75,6 +77,7 @@ export function ListeningStudio({
   onSyncContext,
   onAskChat,
   onSubmitted,
+  onNavigateArea,
 }: Props) {
   const audio = useAudioCoordinator();
   const [sub, setSub] = useState<"lectures" | "long_conversations" | "passages">(
@@ -82,6 +85,7 @@ export function ListeningStudio({
       ? initialSubsection
       : "lectures"
   );
+  const [showErrorReplay, setShowErrorReplay] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
   const [mode, setMode] = useState<"exam" | "review">("review");
   const [speed, setSpeed] = useState(1.0);
@@ -287,6 +291,7 @@ export function ListeningStudio({
             <button
               key={key}
               onClick={() => {
+                setShowErrorReplay(false);
                 setSub(key);
                 setItemIdx(0);
                 setSimilarItem(null);
@@ -295,7 +300,7 @@ export function ListeningStudio({
                 audio.stop();
               }}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                sub === key
+                !showErrorReplay && sub === key
                   ? "bg-indigo-600 text-white"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
@@ -303,6 +308,20 @@ export function ListeningStudio({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              audio.stop();
+              setShowErrorReplay((v) => !v);
+            }}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+              showErrorReplay
+                ? "bg-rose-600 text-white"
+                : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+            }`}
+          >
+            Error Replay
+          </button>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -324,6 +343,37 @@ export function ListeningStudio({
         </div>
       </div>
 
+      {showErrorReplay ? (
+        <ErrorReplayPanel
+          section="listening"
+          title="Listening · Error Replay"
+          onRefreshParent={onSubmitted}
+          onAskChat={(prompt, extra) => onAskChat(prompt, extra)}
+          onPracticeSimilar={(_sec, subsection) => {
+            const cleaned = subsection.startsWith("listening.")
+              ? subsection.slice("listening.".length)
+              : subsection;
+            if (cleaned === "lectures" || cleaned === "long_conversations" || cleaned === "passages") {
+              setSub(cleaned);
+            }
+            setShowErrorReplay(false);
+          }}
+          onNavigateArea={(tab, hint) => {
+            if (tab === "listening") {
+              const cleaned = (hint || "").startsWith("listening.")
+                ? (hint || "").slice("listening.".length)
+                : hint;
+              if (cleaned === "lectures" || cleaned === "long_conversations" || cleaned === "passages") {
+                setSub(cleaned);
+              }
+              setShowErrorReplay(false);
+            } else {
+              onNavigateArea?.(tab, hint);
+            }
+          }}
+        />
+      ) : (
+        <>
       {/* Item Selector + Audio Player Controls */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -708,6 +758,8 @@ export function ListeningStudio({
           </button>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

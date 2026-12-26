@@ -77,6 +77,10 @@ class MistakeRedrillRequest(BaseModel):
     selected_answer: str
 
 
+class MistakeResolveRequest(BaseModel):
+    resolved: bool = True
+
+
 class VocabCreateRequest(BaseModel):
     word: str
     meaning: str = ""
@@ -101,6 +105,11 @@ class VocabReviewRequest(BaseModel):
 class FlashcardCsvImportRequest(BaseModel):
     csv_text: str = Field(min_length=1, max_length=200_000)
     deck_id: str = Field(default="custom", max_length=64)
+
+
+class FlashcardFunPackRequest(BaseModel):
+    topic: str = Field(default="AI & Tech", max_length=100)
+    count: int = Field(default=8, ge=5, le=10)
 
 
 class ChatContext(BaseModel):
@@ -223,6 +232,16 @@ class NotificationSettingsUpdateRequest(BaseModel):
     mobile_webhook_url: Optional[str] = Field(default=None, max_length=1000)
     notify_on_p0_p1: Optional[bool] = None
     notify_on_pr_ready: Optional[bool] = None
+    notify_on_auto_log: Optional[bool] = None
+    auto_log_slack: Optional[bool] = None
+    auto_log_email: Optional[bool] = None
+    auto_log_mobile: Optional[bool] = None
+    auto_log_wechat: Optional[bool] = None
+    notify_on_manual_report: Optional[bool] = None
+    manual_report_slack: Optional[bool] = None
+    manual_report_email: Optional[bool] = None
+    manual_report_mobile: Optional[bool] = None
+    manual_report_wechat: Optional[bool] = None
 
 
 class NotificationTestRequest(BaseModel):
@@ -283,5 +302,98 @@ class AdminExamChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     exam_id: Optional[str] = None
     history: List[Dict[str, str]] = Field(default_factory=list)
+
+
+class CustomExamGenerateRequest(BaseModel):
+    prompt: str = Field(min_length=2, max_length=600)
+    title: str = Field(default="", max_length=160)
+    focus_section: Literal["full", "listening", "reading", "writing", "translation"] = "full"
+    difficulty: Literal["foundation", "standard", "challenging"] = "standard"
+    mode: Literal["auto", "llm", "offline"] = "auto"
+
+
+class SelfScoreCreateRequest(BaseModel):
+    label: str = Field(default="CET-6 Self-Assessment", max_length=120)
+    listening_a: int = Field(default=5, ge=0, le=8)
+    listening_b: int = Field(default=4, ge=0, le=7)
+    listening_c: int = Field(default=6, ge=0, le=10)
+    reading_a: int = Field(default=6, ge=0, le=10)
+    reading_b: int = Field(default=7, ge=0, le=10)
+    reading_c: int = Field(default=7, ge=0, le=10)
+    writing_raw: float = Field(default=10.0, ge=0.0, le=15.0)
+    translation_raw: float = Field(default=10.0, ge=0.0, le=15.0)
+    note: str = Field(default="", max_length=400)
+
+
+class MpRoomCreateRequest(BaseModel):
+    mode: Literal["word_battle", "mcq_duel"] = "word_battle"
+    topic: str = Field(default="AI & Tech", max_length=100)
+    display_name: str = Field(default="Player", max_length=40)
+    include_bot: bool = True
+
+
+class MpRoomJoinRequest(BaseModel):
+    display_name: str = Field(default="Player", max_length=40)
+
+
+class MpRoomAnswerRequest(BaseModel):
+    question_index: int = Field(ge=0, le=50)
+    choice: str = Field(min_length=1, max_length=4)
+    elapsed_ms: int = Field(default=5000, ge=0, le=120000)
+
+
+class MpChallengeCreateRequest(BaseModel):
+    mode: Literal["word_battle", "mcq_duel"] = "word_battle"
+    topic: str = Field(default="AI & Tech", max_length=100)
+    display_name: str = Field(default="Challenger", max_length=40)
+
+
+class MpChallengeSubmitRequest(BaseModel):
+    display_name: str = Field(default="Player", max_length=40)
+    answers: Dict[str, str] = Field(default_factory=dict)
+    duration_sec: int = Field(default=30, ge=1, le=3600)
+
+
+class MpSquadCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    display_name: str = Field(default="Captain", max_length=40)
+    weekly_goal_points: int = Field(default=1000, ge=200, le=50000)
+
+
+class MpSquadJoinRequest(BaseModel):
+    display_name: str = Field(default="Member", max_length=40)
+
+
+class SocietyListingCreateRequest(BaseModel):
+    seller_name: str = Field(default="Member", max_length=40)
+    app_scope: str = Field(default="all", max_length=30)
+    category: Literal["flashcard_deck", "custom_exam", "utility", "gaming_item", "score_bounty", "other"] = "utility"
+    trade_mode: Literal["free", "coins", "exchange", "cash"] = "coins"
+    title: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=2, max_length=600)
+    price_coins: int = Field(default=0, ge=0, le=100000)
+    price_cash: float = Field(default=0.0, ge=0.0, le=10000.0)
+    cash_currency: Literal["CNY", "USD"] = "CNY"
+    exchange_want: str = Field(default="", max_length=200)
+    payload_note: str = Field(default="", max_length=300)
+
+
+class SocietyAcquireRequest(BaseModel):
+    buyer_name: str = Field(default="Member", max_length=40)
+    exchange_offer: str = Field(default="", max_length=200)
+    payment_method: Literal["coins", "wechat_sandbox", "alipay_sandbox"] = "coins"
+
+
+class SocietyChatPostRequest(BaseModel):
+    channel: str = Field(default="plaza", max_length=30)
+    display_name: str = Field(default="Member", max_length=40)
+    content: str = Field(min_length=1, max_length=800)
+
+
+class SocietyPostCreateRequest(BaseModel):
+    display_name: str = Field(default="Member", max_length=40)
+    tag: str = Field(default="general", max_length=30)
+    title: str = Field(min_length=2, max_length=120)
+    body: str = Field(min_length=2, max_length=1200)
 
 

@@ -18,6 +18,7 @@ import {
   Search,
   Settings,
   Shield,
+  Terminal,
   Users,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -30,9 +31,10 @@ import type {
 } from "@/lib/types";
 import { AdminIssuesAlertsTab } from "@/components/admin/AdminIssuesAlertsTab";
 import { AdminExamStudioTab } from "@/components/admin/AdminExamStudioTab";
+import { AdminLogsTab } from "@/components/admin/AdminLogsTab";
 import { BillingPaymentsTab } from "@/components/billing/BillingPaymentsTab";
 
-type AdminSection = "analytics" | "exams" | "users" | "permissions" | "config" | "issues" | "billing";
+type AdminSection = "analytics" | "exams" | "logs" | "users" | "permissions" | "config" | "issues" | "billing";
 
 function downloadCsv(filename: string, columns: string[], rows: (string | number | boolean | null)[][]) {
   const escapeCell = (val: unknown) => {
@@ -233,6 +235,7 @@ export function AdminConsole() {
     { id: "users", label: "Users & Plans", icon: Users },
     { id: "permissions", label: "RBAC Permissions", icon: Shield },
     { id: "config", label: "App Config", icon: Settings },
+    { id: "logs", label: "Live Logs", icon: Terminal },
     { id: "issues", label: "Issues & Alerts", icon: Bell },
     { id: "billing", label: "Orders & Revenue", icon: CreditCard },
   ];
@@ -772,6 +775,7 @@ export function AdminConsole() {
 
           {/* 1B. EXAM GENERATION STUDIO & AI CHAT */}
           {section === "exams" && <AdminExamStudioTab />}
+          {section === "logs" && <AdminLogsTab />}
 
           {/* 5. ISSUES & DEPLOY ALERTS */}
           {section === "issues" && (

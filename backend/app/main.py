@@ -34,10 +34,12 @@ from .models import (
     DeleteAccountRequest,
     DiagnosticSubmission,
     FlashcardCsvImportRequest,
+    FlashcardFunPackRequest,
     IssueReportCreateRequest,
     LoginRequest,
     McqSubmission,
     MistakeRedrillRequest,
+    MistakeResolveRequest,
     MockExamSubmission,
     NotificationSettingsUpdateRequest,
     NotificationTestRequest,
@@ -55,6 +57,19 @@ from .models import (
     VocabCreateRequest,
     VocabReviewRequest,
     WritingGradeRequest,
+    CustomExamGenerateRequest,
+    SelfScoreCreateRequest,
+    MpRoomCreateRequest,
+    MpRoomJoinRequest,
+    MpRoomAnswerRequest,
+    MpChallengeCreateRequest,
+    MpChallengeSubmitRequest,
+    MpSquadCreateRequest,
+    MpSquadJoinRequest,
+    SocietyListingCreateRequest,
+    SocietyAcquireRequest,
+    SocietyChatPostRequest,
+    SocietyPostCreateRequest,
 )
 from .services.admin_console import (
     ALL_PERMISSIONS,
@@ -67,7 +82,13 @@ from .services.admin_console import (
     update_app_config,
     update_role_permissions,
 )
+from .services.admin_exam_studio import generate_and_save_exam
 from .services.analytics import get_attempt_detail, get_drilldown, get_score_analytics, list_mock_history
+from .services.error_replay import (
+    list_error_replay,
+    resolve_error_replay,
+    submit_error_replay,
+)
 from .services.answer_store import (
     delete_user_answers,
     get_answer_settings,
@@ -103,6 +124,16 @@ from .services.flashcard_engine import (
     review_flashcard,
     seed_cet6_wordbook,
 )
+from .services.fun_vocab_pack import generate_fun_word_pack
+from .services.log_viewer import (
+    create_issue_from_log_entry,
+    export_logs_jsonl,
+    get_auto_monitor_status,
+    record_exception,
+    record_log_entry,
+    search_logs,
+    set_auto_monitor_enabled,
+)
 from .services.issue_tracker import (
     create_issue_report,
     dispatch_alert,
@@ -128,6 +159,32 @@ from .services.payments import (
 )
 from .services.pdca_roi import get_area_pdca, get_roi_recommendation
 from .services.planner import generate_and_save_plan, get_current_plan, toggle_plan_task
+from .services.scoring import delete_self_score, get_scoring_overview, save_self_score
+from .services.multiplayer import (
+    create_async_challenge,
+    create_room,
+    create_squad,
+    get_async_challenge,
+    get_leaderboard_and_squads,
+    get_room_state,
+    join_room,
+    join_squad,
+    list_open_rooms,
+    start_room,
+    submit_async_challenge,
+    submit_room_answer,
+)
+from .services.society import (
+    acquire_listing,
+    create_listing,
+    create_plaza_post,
+    get_wallet_summary,
+    like_plaza_post,
+    list_chat_messages,
+    list_marketplace,
+    list_plaza_posts,
+    post_chat_message,
+)
 from .services.practice_pool import select_similar_practice_item
 from .services.tts import infer_dialogue_cast, list_voice_presets, synthesize_audio
 
@@ -152,6 +209,35 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def structured_log_middleware(request: Request, call_next):
+    import time as _time
+
+    start = _time.perf_counter()
+    path = request.url.path
+    method = request.method
+    try:
+        response = await call_next(request)
+        duration_ms = (_time.perf_counter() - start) * 1000.0
+        if not path.startswith("/api/admin/logs"):
+            status = response.status_code
+            lvl = "ERROR" if status >= 500 else ("WARN" if status >= 400 else "INFO")
+            record_log_entry(
+                level=lvl,
+                service="backend",
+                message=f"{method} {path} -> {status}",
+                method=method,
+                path=path,
+                status_code=status,
+                duration_ms=duration_ms,
+            )
+        return response
+    except Exception as exc:
+        duration_ms = (_time.perf_counter() - start) * 1000.0
+        record_exception(method=method, path=path, exc=exc, duration_ms=duration_ms)
+        raise
 
 
 @app.get("/api/health")
@@ -417,6 +503,385 @@ def mock_history(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
         conn.close()
 
 
+@app.get("/api/scoring/overview")
+def scoring_overview(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_scoring_overview(conn, user_id)
+    finally:
+        conn.close()
+
+
+@app.post("/api/scoring/self-score")
+def scoring_save_self_score(
+    body: SelfScoreCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        saved = save_self_score(
+            conn=conn,
+            user_id=user_id,
+            label=body.label,
+            listening_a=body.listening_a,
+            listening_b=body.listening_b,
+            listening_c=body.listening_c,
+            reading_a=body.reading_a,
+            reading_b=body.reading_b,
+            reading_c=body.reading_c,
+            writing_raw=body.writing_raw,
+            translation_raw=body.translation_raw,
+            note=body.note,
+        )
+        return {"self_score": saved, "overview": get_scoring_overview(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/scoring/self-score/{score_id}")
+def scoring_delete_self_score(
+    score_id: str,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        deleted = delete_self_score(conn, user_id, score_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Self-score entry not found")
+        return {"deleted": True, "overview": get_scoring_overview(conn, user_id)}
+    finally:
+        conn.close()
+
+
+# ---- Multiplayer Arena (Rooms, Speed Duels, Async Challenges, Squads & Leaderboard) ----
+
+@app.get("/api/multiplayer/rooms")
+def mp_list_rooms() -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"rooms": list_open_rooms(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/rooms")
+def mp_create_room(
+    body: MpRoomCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return create_room(
+            conn=conn,
+            user_id=user_id,
+            display_name=body.display_name,
+            mode=body.mode,
+            topic=body.topic,
+            include_bot=body.include_bot,
+        )
+    finally:
+        conn.close()
+
+
+@app.get("/api/multiplayer/rooms/{code}")
+def mp_get_room(
+    code: str,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_room_state(conn, code, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/rooms/{code}/join")
+def mp_join_room(
+    code: str,
+    body: MpRoomJoinRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return join_room(conn, code, user_id, body.display_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/rooms/{code}/start")
+def mp_start_room(
+    code: str,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return start_room(conn, code, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/rooms/{code}/answer")
+def mp_answer_room(
+    code: str,
+    body: MpRoomAnswerRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return submit_room_answer(
+            conn=conn,
+            code=code,
+            user_id=user_id,
+            question_index=body.question_index,
+            choice=body.choice,
+            elapsed_ms=body.elapsed_ms,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/challenges")
+def mp_create_challenge(
+    body: MpChallengeCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return create_async_challenge(
+            conn=conn,
+            user_id=user_id,
+            display_name=body.display_name,
+            mode=body.mode,
+            topic=body.topic,
+        )
+    finally:
+        conn.close()
+
+
+@app.get("/api/multiplayer/challenges/{code}")
+def mp_get_challenge(code: str) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_async_challenge(conn, code)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/challenges/{code}/submit")
+def mp_submit_challenge(
+    code: str,
+    body: MpChallengeSubmitRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return submit_async_challenge(
+            conn=conn,
+            code=code,
+            user_id=user_id,
+            display_name=body.display_name,
+            answers=body.answers,
+            duration_sec=body.duration_sec,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.get("/api/multiplayer/leaderboard")
+def mp_leaderboard(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_leaderboard_and_squads(conn, user_id)
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/squads")
+def mp_create_squad(
+    body: MpSquadCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return create_squad(
+            conn=conn,
+            user_id=user_id,
+            display_name=body.display_name,
+            name=body.name,
+            weekly_goal_points=body.weekly_goal_points,
+        )
+    finally:
+        conn.close()
+
+
+@app.post("/api/multiplayer/squads/{code}/join")
+def mp_join_squad(
+    code: str,
+    body: MpSquadJoinRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return join_squad(conn, code, user_id, body.display_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+# ---- WAI Society & Ecosystem (Wallet, Marketplace, Multi-Channel Chat, Plaza Feed) ----
+
+@app.get("/api/society/wallet")
+def society_wallet(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return get_wallet_summary(conn, user_id)
+    finally:
+        conn.close()
+
+
+@app.get("/api/society/listings")
+def society_listings(
+    category: str = "all",
+    trade_mode: str = "all",
+    q: str = "",
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"listings": list_marketplace(conn, category=category, trade_mode=trade_mode, q=q)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/society/listings")
+def society_create_listing(
+    body: SocietyListingCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        item = create_listing(
+            conn=conn,
+            user_id=user_id,
+            seller_name=body.seller_name,
+            app_scope=body.app_scope,
+            category=body.category,
+            trade_mode=body.trade_mode,
+            title=body.title,
+            description=body.description,
+            price_coins=body.price_coins,
+            price_cash=body.price_cash,
+            cash_currency=body.cash_currency,
+            exchange_want=body.exchange_want,
+            payload_note=body.payload_note,
+        )
+        return {"listing": item, "listings": list_marketplace(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/society/listings/{listing_id}/acquire")
+def society_acquire_listing(
+    listing_id: str,
+    body: SocietyAcquireRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return acquire_listing(
+            conn=conn,
+            user_id=user_id,
+            buyer_name=body.buyer_name,
+            listing_id=listing_id,
+            exchange_offer=body.exchange_offer,
+            payment_method=body.payment_method,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.get("/api/society/chat")
+def society_chat_list(channel: str = "plaza") -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return list_chat_messages(conn, channel=channel)
+    finally:
+        conn.close()
+
+
+@app.post("/api/society/chat")
+def society_chat_post(
+    body: SocietyChatPostRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return post_chat_message(
+            conn=conn,
+            channel=body.channel,
+            user_id=user_id,
+            display_name=body.display_name,
+            content=body.content,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.get("/api/society/posts")
+def society_posts_list() -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"posts": list_plaza_posts(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/society/posts")
+def society_posts_create(
+    body: SocietyPostCreateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {
+            "posts": create_plaza_post(
+                conn=conn,
+                user_id=user_id,
+                display_name=body.display_name,
+                tag=body.tag,
+                title=body.title,
+                body=body.body,
+            )
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/society/posts/{post_id}/like")
+def society_posts_like(post_id: str) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        return {"posts": like_plaza_post(conn, post_id)}
+    finally:
+        conn.close()
+
+
 # ---- Exams & Practice ----
 
 @app.get("/api/exams")
@@ -424,7 +889,49 @@ def list_exams() -> Dict[str, Any]:
     conn = get_conn()
     try:
         rows = conn.execute("SELECT id, title, source, quality_score, created_at FROM exams ORDER BY created_at DESC").fetchall()
-        return {"exams": [dict(r) for r in rows]}
+        exams = []
+        for r in rows:
+            d = dict(r)
+            src = str(d.get("source") or "")
+            d["category"] = "custom" if (src.startswith("user_custom") or src.startswith("generated_")) else "oob"
+            exams.append(d)
+        return {"exams": exams}
+    finally:
+        conn.close()
+
+
+@app.post("/api/exams/generate-custom")
+def generate_custom_exam(
+    body: CustomExamGenerateRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    _ = user_id
+    conn = get_conn()
+    try:
+        focus_note = f" | Focus: {body.focus_section}" if body.focus_section != "full" else ""
+        diff_note = f" | Difficulty: {body.difficulty}" if body.difficulty != "standard" else ""
+        combined_topic = f"{body.prompt.strip()}{focus_note}{diff_note}"[:200]
+        res = generate_and_save_exam(
+            conn,
+            topic=combined_topic,
+            mode=body.mode,
+            title=body.title,
+        )
+        exam_id = res["exam"]["id"]
+        used_mode = res.get("used_mode", "offline")
+        custom_source = f"user_custom_{used_mode}"
+        conn.execute("UPDATE exams SET source = ? WHERE id = ?", (custom_source, exam_id))
+        conn.commit()
+        res["exam"]["source"] = custom_source
+        res["exam"]["category"] = "custom"
+        res["user_request"] = {
+            "prompt": body.prompt.strip(),
+            "focus_section": body.focus_section,
+            "difficulty": body.difficulty,
+        }
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         conn.close()
 
@@ -574,6 +1081,36 @@ def list_mistakes(mastered: Optional[bool] = None, user_id: str = Depends(get_us
         conn.close()
 
 
+@app.get("/api/error-replay")
+def get_error_replay(
+    section: Optional[str] = None,
+    subsection: Optional[str] = None,
+    order: str = "desc",
+    range_days: int = 30,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    include_scheduled: bool = False,
+    include_resolved: bool = False,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return list_error_replay(
+            conn,
+            user_id,
+            section=section,
+            subsection=subsection,
+            order=order,
+            range_days=range_days,
+            date_from=date_from,
+            date_to=date_to,
+            include_scheduled=include_scheduled,
+            include_resolved=include_resolved,
+        )
+    finally:
+        conn.close()
+
+
 @app.post("/api/mistakes/{mistake_id}/redrill")
 def redrill_mistake(
     mistake_id: str,
@@ -582,25 +1119,26 @@ def redrill_mistake(
 ) -> Dict[str, Any]:
     conn = _user_conn(user_id)
     try:
-        row = conn.execute("SELECT * FROM mistakes WHERE id = ? AND user_id = ?", (mistake_id, user_id)).fetchone()
-        if not row:
+        res = submit_error_replay(conn, user_id, mistake_id, body.selected_answer)
+        if not res:
             raise HTTPException(status_code=404, detail="Mistake not found")
-        is_correct = body.selected_answer.strip().upper() == str(row["correct_answer"]).upper()
-        consec = (int(row["consecutive_correct"]) + 1) if is_correct else 0
-        mastered = 1 if consec >= 2 else 0
-        conn.execute(
-            "UPDATE mistakes SET consecutive_correct = ?, mastered = ? WHERE id = ? AND user_id = ?",
-            (consec, mastered, mistake_id, user_id),
-        )
-        conn.commit()
-        return {
-            "id": mistake_id,
-            "is_correct": is_correct,
-            "correct_answer": row["correct_answer"],
-            "explanation": row["explanation"],
-            "consecutive_correct": consec,
-            "mastered": bool(mastered),
-        }
+        return res
+    finally:
+        conn.close()
+
+
+@app.post("/api/mistakes/{mistake_id}/resolve")
+def resolve_mistake(
+    mistake_id: str,
+    body: MistakeResolveRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        res = resolve_error_replay(conn, user_id, mistake_id, resolved=body.resolved)
+        if not res:
+            raise HTTPException(status_code=404, detail="Mistake not found")
+        return res
     finally:
         conn.close()
 
@@ -779,6 +1317,15 @@ def flashcards_stats(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
         return get_flashcard_stats(conn, user_id)
     finally:
         conn.close()
+
+
+@app.post("/api/flashcards/fun-pack")
+def flashcards_fun_pack(
+    body: FlashcardFunPackRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    _ = user_id
+    return generate_fun_word_pack(body.topic, count=body.count)
 
 
 # ---- Context-Aware Chat & Audio ----
@@ -1575,6 +2122,56 @@ def admin_analytics_overview(
         return get_admin_analytics_overview(conn)
     finally:
         conn.close()
+
+
+@app.get("/api/admin/logs")
+def admin_logs_search(
+    q: str = "",
+    level: str = "ALL",
+    status_min: Optional[int] = None,
+    limit: int = 150,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    return search_logs(q=q, level=level, status_min=status_min, limit=limit)
+
+
+@app.get("/api/admin/logs/export")
+def admin_logs_export(
+    limit: int = 1000,
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Response:
+    payload = export_logs_jsonl(limit=limit)
+    return Response(
+        content=payload,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": "attachment; filename=exam4cet6wai-backend.jsonl"},
+    )
+
+
+@app.post("/api/admin/logs/monitor")
+def admin_logs_toggle_monitor(
+    body: Dict[str, Any],
+    _auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    if "enabled" in body:
+        set_auto_monitor_enabled(bool(body["enabled"]))
+    return get_auto_monitor_status()
+
+
+@app.post("/api/admin/logs/create-issue")
+def admin_logs_create_issue(
+    body: Dict[str, Any],
+    auth: Dict[str, Any] = Depends(require_permission("rbac:manage")),
+) -> Dict[str, Any]:
+    res = create_issue_from_log_entry(
+        entry=body,
+        force=True,
+        reporter_name=str(auth.get("display_name") or auth.get("username") or "Admin"),
+        reporter_role=str(auth.get("role") or "admin"),
+    )
+    if not res:
+        raise HTTPException(status_code=500, detail="Could not create issue from log entry")
+    return res
 
 
 @app.post("/api/admin/analytics/query")

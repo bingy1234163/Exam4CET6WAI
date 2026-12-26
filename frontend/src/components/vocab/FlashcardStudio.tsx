@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { FlashcardDeck, FlashcardStats, VocabCard } from "@/lib/types";
+import { FunPlayPanel } from "@/components/vocab/FunPlayPanel";
 
 type StudyMode = "flip" | "cloze" | "dictation" | "quiz";
 type FilterMode = "due" | "all" | "new" | "leeches" | "mastered";
@@ -59,7 +60,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
   const [selectedDeck, setSelectedDeck] = useState<string>("all");
   const [filterMode, setFilterMode] = useState<FilterMode>("due");
   const [studyMode, setStudyMode] = useState<StudyMode>("flip");
-  const [viewTab, setViewTab] = useState<"study" | "browse" | "manage">("study");
+  const [viewTab, setViewTab] = useState<"study" | "play" | "browse" | "manage">("study");
 
   const [cardIdx, setCardIdx] = useState(0);
   const [revealed, setRevealed] = useState(false);
@@ -338,6 +339,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
           {(
             [
               ["study", "Study Modes"],
+              ["play", "Fun Play"],
               ["browse", "Deck Cards"],
               ["manage", "Add / Import"],
             ] as const
@@ -360,6 +362,18 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
           {notice}
         </div>
+      )}
+
+      {/* FUN PLAY VIEW */}
+      {viewTab === "play" && (
+        <FunPlayPanel
+          deckCards={allCards}
+          accent={accent}
+          onCardSaved={() => {
+            void loadAll();
+            onRefreshParent();
+          }}
+        />
       )}
 
       {/* STUDY VIEW */}
@@ -728,12 +742,12 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
             </div>
           )}
 
-          {/* 14-Day FSRS Review Forecast */}
+          {/* 14-Day FlashCard Review Forecast */}
           {stats && stats.forecast_14d.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
-                  <Flame className="h-3.5 w-3.5 text-amber-500" /> 14-Day FSRS Review Forecast
+                  <Flame className="h-3.5 w-3.5 text-amber-500" /> 14-Day FlashCard Review Forecast
                 </span>
                 <span className="text-[11px] text-slate-500">Target Recall: 90%</span>
               </div>

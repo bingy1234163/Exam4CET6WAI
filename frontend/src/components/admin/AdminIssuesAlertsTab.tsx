@@ -95,6 +95,16 @@ export function AdminIssuesAlertsTab() {
         mobile_webhook_url: settings.mobile_webhook_url,
         notify_on_p0_p1: settings.notify_on_p0_p1,
         notify_on_pr_ready: settings.notify_on_pr_ready,
+        notify_on_auto_log: settings.notify_on_auto_log ?? true,
+        auto_log_slack: settings.auto_log_slack ?? true,
+        auto_log_email: settings.auto_log_email ?? true,
+        auto_log_mobile: settings.auto_log_mobile ?? false,
+        auto_log_wechat: settings.auto_log_wechat ?? false,
+        notify_on_manual_report: settings.notify_on_manual_report ?? true,
+        manual_report_slack: settings.manual_report_slack ?? true,
+        manual_report_email: settings.manual_report_email ?? true,
+        manual_report_mobile: settings.manual_report_mobile ?? false,
+        manual_report_wechat: settings.manual_report_wechat ?? false,
       });
       setSettings(updated);
       setNotice("Saved notification channel settings.");
@@ -296,15 +306,99 @@ export function AdminIssuesAlertsTab() {
       ) : settings ? (
         <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
           {/* Trigger Rules */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-3">
             <div className="font-bold text-slate-800">Alert Triggers (Manual Deploy Only)</div>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.notify_on_manual_report ?? true}
+                onChange={(e) =>
+                  setSettings({ ...settings, notify_on_manual_report: e.target.checked })
+                }
+              />
+              <span className="font-semibold text-slate-800">
+                Notify on Manual Issue Reports (default: Slack &amp; Email; optional: Mobile, WeChat)
+              </span>
+            </label>
+            <div className="flex flex-wrap gap-2 pl-5">
+              {(
+                [
+                  ["manual_report_slack", "slack_enabled", "Slack", "Default"],
+                  ["manual_report_email", "email_enabled", "Email", "Default"],
+                  ["manual_report_mobile", "mobile_enabled", "Mobile", "Optional"],
+                  ["manual_report_wechat", "wechat_enabled", "WeChat", "Optional"],
+                ] as const
+              ).map(([key, chKey, label, tag]) => (
+                <label
+                  key={key}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings[key])}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        [key]: e.target.checked,
+                        [chKey]: e.target.checked ? true : settings[chKey],
+                      })
+                    }
+                  />
+                  {label}
+                  <span className="text-[10px] font-normal text-slate-500">({tag})</span>
+                </label>
+              ))}
+            </div>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.notify_on_auto_log ?? true}
+                onChange={(e) =>
+                  setSettings({ ...settings, notify_on_auto_log: e.target.checked })
+                }
+              />
+              <span className="font-semibold text-slate-800">
+                Notify on Auto Log Monitor 5xx Errors (default: Slack &amp; Email; optional: Mobile, WeChat)
+              </span>
+            </label>
+            <div className="flex flex-wrap gap-2 pl-5">
+              {(
+                [
+                  ["auto_log_slack", "slack_enabled", "Slack", "Default"],
+                  ["auto_log_email", "email_enabled", "Email", "Default"],
+                  ["auto_log_mobile", "mobile_enabled", "Mobile", "Optional"],
+                  ["auto_log_wechat", "wechat_enabled", "WeChat", "Optional"],
+                ] as const
+              ).map(([key, chKey, label, tag]) => (
+                <label
+                  key={key}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings[key])}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        [key]: e.target.checked,
+                        [chKey]: e.target.checked ? true : settings[chKey],
+                      })
+                    }
+                  />
+                  {label}
+                  <span className="text-[10px] font-normal text-slate-500">({tag})</span>
+                </label>
+              ))}
+            </div>
+
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 checked={settings.notify_on_p0_p1}
                 onChange={(e) => setSettings({ ...settings, notify_on_p0_p1: e.target.checked })}
               />
-              <span>Notify immediately when a P0 / P1 bug or security issue is reported</span>
+              <span>Fallback: Notify immediately on P0 / P1 bug or security report (when Manual Report alerts are off)</span>
             </label>
             <label className="flex items-center gap-2">
               <input

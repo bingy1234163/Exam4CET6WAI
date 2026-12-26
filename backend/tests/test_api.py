@@ -965,6 +965,16 @@ def test_wordrememberwai_fsrs_flashcards(client: TestClient):
     assert s["leeches_count"] >= 1
     assert len(s["forecast_14d"]) == 14
 
+    # 6. Fun Play interest-area word pack (curated preset + custom topic)
+    pack = client.post("/api/flashcards/fun-pack", headers=headers, json={"topic": "AI & Tech", "count": 8})
+    assert pack.status_code == 200
+    p = pack.json()
+    assert len(p["words"]) == 8
+    assert "{" in p["story"] and "}" in p["story"]
+    custom_pack = client.post("/api/flashcards/fun-pack", headers=headers, json={"topic": "Coffee Roasting", "count": 6})
+    assert custom_pack.status_code == 200
+    assert len(custom_pack.json()["words"]) >= 5
+
 
 def test_admin_exam_generation_studio_and_ai_chat(client: TestClient):
     reg = client.post(
@@ -1017,6 +1027,367 @@ def test_admin_exam_generation_studio_and_ai_chat(client: TestClient):
     dl = client.delete(f"/api/admin/exams/{new_id}", headers=headers)
     assert dl.status_code == 200
     assert dl.json()["deleted"] is True
+
+
+def test_error_replay_flow_hint_1week_and_resolve(client: TestClient):
+    headers = {"X-Session-Id": "error-replay-tester-01"}
+
+    # 1. Fetch default error replay (reverse chronological, last 30 days)
+    res = client.get("/api/error-replay?section=all&order=desc&range_days=30", headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["order"] == "desc"
+    assert data["range_days"] == 30
+    assert len(data["items"]) >= 1
+
+    item = data["items"][0]
+    assert item["original_stem"]
+    assert isinstance(item["options"], dict)
+    assert item["hint"]["analysis"]
+    assert item["hint"]["skill_hint"]
+    assert item["takeaway"]
+    assert isinstance(item["related_areas"], list) and len(item["related_areas"]) >= 1
+
+    # 2. Verify ascending time-order toggle works
+    res_asc = client.get("/api/error-replay?section=all&order=asc&range_days=30", headers=headers)
+    assert res_asc.status_code == 200
+    assert res_asc.json()["order"] == "asc"
+
+    # 3. Confirm correct answer -> schedules 1-week recheck (hidden from active due list by default)
+    correct_ans = item["correct_answer"]
+    sub = client.post(
+        f"/api/mistakes/{item['id']}/redrill",
+        headers=headers,
+        json={"selected_answer": correct_ans},
+    )
+    assert sub.status_code == 200
+    sdata = sub.json()
+    assert sdata["is_correct"] is True
+    assert sdata["next_review_at"] != ""
+    assert sdata["resolved"] is False
+    assert sdata["can_resolve"] is True
+    assert sdata["takeaway"]
+    assert len(sdata["related_areas"]) >= 1
+
+    # Should no longer appear in active due list, but should appear when include_scheduled=true
+    after_due = client.get("/api/error-replay?section=all&range_days=30", headers=headers).json()
+    assert all(x["id"] != item["id"] for x in after_due["items"])
+    assert after_due["counts"]["scheduled"] >= 1
+
+    after_sched = client.get(
+        "/api/error-replay?section=all&range_days=30&include_scheduled=true",
+        headers=headers,
+    ).json()
+    sched_match = [x for x in after_sched["items"] if x["id"] == item["id"]]
+    assert len(sched_match) == 1
+    assert sched_match[0]["replay_status"] == "scheduled"
+    assert sched_match[0]["days_until_review"] >= 6
+
+    # 4. Mark Resolved -> moves to resolved state
+    rsv = client.post(
+        f"/api/mistakes/{item['id']}/resolve",
+        headers=headers,
+        json={"resolved": True},
+    )
+    assert rsv.status_code == 200
+    assert rsv.json()["resolved"] is True
+
+    after_rsv = client.get(
+        "/api/error-replay?section=all&range_days=30&include_resolved=true",
+        headers=headers,
+    ).json()
+    rsv_match = [x for x in after_rsv["items"] if x["id"] == item["id"]]
+    assert len(rsv_match) == 1
+    assert rsv_match[0]["resolved"] is True
+
+
+def test_auto_log_monitor_creates_deduplicated_issue_with_stack_trace(client: TestClient):
+    from backend.app.services.log_viewer import record_exception
+
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "logmonadmin", "password": "password123", "display_name": "Log Admin"},
+    )
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['token']}"}
+
+    # Trigger an exception twice on the same endpoint -> should create 1 deduplicated issue with stack trace
+    try:
+        raise RuntimeError("synthetic db timeout in monitor test")
+    except RuntimeError as exc:
+        first = record_exception(method="GET", path="/api/synthetic/boom", exc=exc, duration_ms=42.5)
+        second = record_exception(method="GET", path="/api/synthetic/boom", exc=exc, duration_ms=45.0)
+
+    assert first["issue_id"].startswith("iss-")
+    assert second["issue_id"] == first["issue_id"]
+
+    # Search logs via /api/admin/logs
+    logs_res = client.get("/api/admin/logs?q=synthetic&level=ERROR&status_min=500", headers=headers)
+    assert logs_res.status_code == 200
+    data = logs_res.json()
+    assert data["summary"]["auto_monitor_enabled"] is True
+    assert any(e["issue_id"] == first["issue_id"] and "Traceback" in e["traceback"] for e in data["entries"])
+
+    # Verify the created issue in /api/admin/reports contains the error & stack trace
+    rep_res = client.get("/api/admin/reports", headers=headers)
+    assert rep_res.status_code == 200
+    reports = rep_res.json()["reports"]
+    matched = [r for r in reports if r["id"] == first["issue_id"]]
+    assert len(matched) == 1
+    assert "synthetic db timeout" in matched[0]["description"]
+    assert "Stack Trace" in matched[0]["description"]
+    assert matched[0]["context"]["occurrences"] >= 2
+
+    # Verify default auto-log notification channels: Slack & Email ON by default, Mobile & WeChat optional (OFF)
+    ns = client.get("/api/admin/notifications/settings", headers=headers)
+    assert ns.status_code == 200
+    ns_json = ns.json()
+    assert ns_json["notify_on_auto_log"] is True
+    assert ns_json["auto_log_slack"] is True
+    assert ns_json["auto_log_email"] is True
+    assert ns_json["auto_log_mobile"] is False
+    assert ns_json["auto_log_wechat"] is False
+    assert ns_json["notify_on_manual_report"] is True
+    assert ns_json["manual_report_slack"] is True
+    assert ns_json["manual_report_email"] is True
+    assert ns_json["manual_report_mobile"] is False
+    assert ns_json["manual_report_wechat"] is False
+
+    upd = client.patch(
+        "/api/admin/notifications/settings",
+        headers=headers,
+        json={
+            "auto_log_mobile": True,
+            "auto_log_wechat": True,
+            "manual_report_mobile": True,
+            "manual_report_wechat": True,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["auto_log_mobile"] is True
+    assert upd.json()["auto_log_wechat"] is True
+    assert upd.json()["manual_report_mobile"] is True
+    assert upd.json()["manual_report_wechat"] is True
+
+    # Manual issue report also dispatches notification using configured manual_report_* channels
+    manual_rep = client.post(
+        "/api/reports",
+        headers=headers,
+        json={
+            "title": "Minor typo in reading hint",
+            "description": "Small spacing issue on Reading B hint",
+            "report_type": "bug",
+            "active_tab": "reading",
+            "contact_email": "student@example.com",
+        },
+    )
+    assert manual_rep.status_code == 200
+    assert "alerts_dispatched" in manual_rep.json()["report"]
+
+
+def test_user_custom_exam_generation_with_oob_exams(client: TestClient) -> None:
+    headers = {"X-User-Id": "custom-exam-student"}
+    before = client.get("/api/exams", headers=headers)
+    assert before.status_code == 200
+    before_exams = before.json()["exams"]
+    assert any(e.get("category") == "oob" for e in before_exams)
+
+    gen = client.post(
+        "/api/exams/generate-custom",
+        headers=headers,
+        json={
+            "prompt": "AI ethics and renewable energy in modern universities",
+            "title": "My Custom AI & Green Tech CET-6",
+            "focus_section": "reading",
+            "difficulty": "challenging",
+            "mode": "offline",
+        },
+    )
+    assert gen.status_code == 200
+    body = gen.json()
+    assert body["exam"]["category"] == "custom"
+    assert body["exam"]["source"].startswith("user_custom_")
+    assert body["exam"]["title"] == "My Custom AI & Green Tech CET-6"
+
+    after = client.get("/api/exams", headers=headers)
+    assert after.status_code == 200
+    after_exams = after.json()["exams"]
+    assert any(e["id"] == body["exam"]["id"] and e["category"] == "custom" for e in after_exams)
+    assert any(e["category"] == "oob" for e in after_exams)
+
+
+def test_scoring_self_score_and_action_breakdown(client: TestClient) -> None:
+    headers = {"X-User-Id": "scoring-student"}
+    ov0 = client.get("/api/scoring/overview", headers=headers)
+    assert ov0.status_code == 200
+    d0 = ov0.json()
+    assert "summary" in d0 and "by_action" in d0 and "by_section" in d0 and "by_period" in d0
+
+    saved = client.post(
+        "/api/scoring/self-score",
+        headers=headers,
+        json={
+            "label": "Saturday Self-Check",
+            "listening_a": 6,
+            "listening_b": 5,
+            "listening_c": 7,
+            "reading_a": 7,
+            "reading_b": 8,
+            "reading_c": 8,
+            "writing_raw": 11,
+            "translation_raw": 11,
+            "note": "Steady pace",
+        },
+    )
+    assert saved.status_code == 200
+    ss = saved.json()["self_score"]
+    assert ss["total_score_710"] > 425
+    ov1 = saved.json()["overview"]
+    assert ov1["summary"]["latest_self_score"] == ss["total_score_710"]
+    assert ov1["summary"]["total_points"] >= 20
+
+    deleted = client.delete(f"/api/scoring/self-score/{ss['id']}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+
+def test_multiplayer_arena_all_four_modes(client: TestClient) -> None:
+    p1 = {"X-Session-Id": "mp-player-1"}
+    p2 = {"X-Session-Id": "mp-player-2"}
+
+    # 1. Word Battle Room (create, join, start, answer)
+    rm = client.post(
+        "/api/multiplayer/rooms",
+        headers=p1,
+        json={"mode": "word_battle", "topic": "AI & Tech", "display_name": "Alice", "include_bot": True},
+    )
+    assert rm.status_code == 200
+    room = rm.json()
+    code = room["code"]
+    assert len(room["players"]) == 2
+    assert room["total_questions"] >= 6
+
+    joined = client.post(f"/api/multiplayer/rooms/{code}/join", headers=p2, json={"display_name": "Bob"})
+    assert joined.status_code == 200
+    assert len(joined.json()["players"]) == 3
+
+    started = client.post(f"/api/multiplayer/rooms/{code}/start", headers=p1)
+    assert started.status_code == 200
+    assert started.json()["status"] == "active"
+
+    ans = client.post(
+        f"/api/multiplayer/rooms/{code}/answer",
+        headers=p1,
+        json={"question_index": 0, "choice": "A", "elapsed_ms": 3200},
+    )
+    assert ans.status_code == 200
+    assert "correct_answer" in ans.json()
+
+    # 2. Reading / Listening MCQ Speed Duel Room
+    duel = client.post(
+        "/api/multiplayer/rooms",
+        headers=p1,
+        json={"mode": "mcq_duel", "topic": "Reading C Speed Duel", "display_name": "Alice", "include_bot": False},
+    )
+    assert duel.status_code == 200
+    assert duel.json()["mode"] == "mcq_duel"
+    assert duel.json()["total_questions"] == 5
+
+    # 3. Async "Beat My Score" Challenge Link
+    ch = client.post(
+        "/api/multiplayer/challenges",
+        headers=p1,
+        json={"mode": "word_battle", "topic": "Finance & Business", "display_name": "Alice"},
+    )
+    assert ch.status_code == 200
+    ch_code = ch.json()["code"]
+    sub = client.post(
+        f"/api/multiplayer/challenges/{ch_code}/submit",
+        headers=p2,
+        json={"display_name": "Bob", "answers": {"0": "A", "1": "B"}, "duration_sec": 25},
+    )
+    assert sub.status_code == 200
+    assert len(sub.json()["challenge"]["attempts"]) == 1
+
+    # 4. Study Squads & Weekly Leaderboard
+    sq = client.post(
+        "/api/multiplayer/squads",
+        headers=p1,
+        json={"name": "CET6 Crushers", "display_name": "Alice", "weekly_goal_points": 1500},
+    )
+    assert sq.status_code == 200
+    sq_code = sq.json()["squads"][0]["code"]
+    sq_join = client.post(
+        f"/api/multiplayer/squads/{sq_code}/join",
+        headers=p2,
+        json={"display_name": "Bob"},
+    )
+    assert sq_join.status_code == 200
+    assert len(sq_join.json()["squads"][0]["members"]) == 2
+    assert len(sq_join.json()["leaderboard"]) >= 1
+
+
+def test_wai_society_ecosystem_wallet_marketplace_chat_and_plaza(client: TestClient) -> None:
+    seller = {"X-Session-Id": "soc-seller-1"}
+    buyer = {"X-Session-Id": "soc-buyer-2"}
+
+    # Seeded wallet & listings
+    w0 = client.get("/api/society/wallet", headers=buyer)
+    assert w0.status_code == 200
+    assert w0.json()["balance_coins"] >= 200
+
+    ls0 = client.get("/api/society/listings", headers=buyer)
+    assert ls0.status_code == 200
+    assert len(ls0.json()["listings"]) >= 5
+
+    # Create a WAI Coins listing & buy it
+    created = client.post(
+        "/api/society/listings",
+        headers=seller,
+        json={
+            "seller_name": "SellerA",
+            "category": "utility",
+            "trade_mode": "coins",
+            "title": "CET-6 Listening C Cue Sheet",
+            "description": "Top 40 lecture transition phrases",
+            "price_coins": 40,
+            "payload_note": "UNLOCK-CUE-40",
+        },
+    )
+    assert created.status_code == 200
+    item_id = created.json()["listing"]["id"]
+
+    bought = client.post(
+        f"/api/society/listings/{item_id}/acquire",
+        headers=buyer,
+        json={"buyer_name": "BuyerB"},
+    )
+    assert bought.status_code == 200
+    assert bought.json()["wallet"]["balance_coins"] == w0.json()["balance_coins"] - 40
+    assert any(i["listing_id"] == item_id for i in bought.json()["wallet"]["inventory"])
+
+    # Live multi-channel chat
+    ch_post = client.post(
+        "/api/society/chat",
+        headers=buyer,
+        json={"channel": "trade-floor", "display_name": "BuyerB", "content": "Anyone trading Reading decks?"},
+    )
+    assert ch_post.status_code == 200
+    assert any("Reading decks" in m["content"] for m in ch_post.json()["messages"])
+
+    # Plaza feed post & like
+    p_res = client.post(
+        "/api/society/posts",
+        headers=seller,
+        json={"display_name": "SellerA", "tag": "utility", "title": "My CET-6 Toolkit", "body": "Sharing my best study notes!"},
+    )
+    assert p_res.status_code == 200
+    post_id = p_res.json()["posts"][0]["id"]
+    liked = client.post(f"/api/society/posts/{post_id}/like", headers=buyer)
+    assert liked.status_code == 200
+    assert liked.json()["posts"][0]["likes"] >= 1
+
+
 
 
 

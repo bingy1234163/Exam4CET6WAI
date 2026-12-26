@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  Award,
   BarChart3,
   BookMarked,
   BookOpen,
@@ -11,16 +12,22 @@ import {
   Compass,
   Eye,
   EyeOff,
+  Globe2,
   Headphones,
   LayoutDashboard,
+  LayoutGrid,
   MessageSquare,
   Minimize2,
   PanelLeft,
+  PanelRight,
   PanelTop,
   PenTool,
+  RotateCcw,
+  Settings,
   Shield,
-  Type,
+  Swords,
   UserCircle2,
+  Wand2,
 } from "lucide-react";
 import { api, setAuthToken } from "@/lib/api";
 import { AudioCoordinatorProvider } from "@/lib/audio";
@@ -36,26 +43,35 @@ import type {
   VocabCard,
 } from "@/lib/types";
 import { AnalyticsPanel } from "@/components/analytics/AnalyticsPanel";
+import { ScoringPanel } from "@/components/analytics/ScoringPanel";
+import { MultiplayerArenaPanel } from "@/components/arena/MultiplayerArenaPanel";
 import { AccountManagerModal } from "@/components/auth/AccountManagerModal";
 import { ReportIssueModal } from "@/components/feedback/ReportIssueModal";
+import { SetupModal, type MenuPosition } from "@/components/workspace/SetupModal";
 import { ContextChatPanel } from "@/components/chat/ContextChatPanel";
 import { DashboardPanel } from "@/components/dashboard/DashboardPanel";
 import { DemoAssistPanel } from "@/components/demo/DemoAssistPanel";
 import { DemoGuidePanel } from "@/components/demo/DemoGuidePanel";
 import { SimulateExamStudio } from "@/components/mock/SimulateExamStudio";
+import { ErrorReplayPanel } from "@/components/practice/ErrorReplayPanel";
 import { ListeningStudio } from "@/components/practice/ListeningStudio";
 import { ReadingTrainer } from "@/components/practice/ReadingTrainer";
 import { WritingTranslationStudio } from "@/components/practice/WritingTranslationStudio";
-import { VocabMistakePanel } from "@/components/vocab/VocabMistakePanel";
+import { CustomExamPanel, type ExamCatalogItem } from "@/components/practice/CustomExamPanel";
+import { FlashcardStudio } from "@/components/vocab/FlashcardStudio";
 
 const NAV_ITEMS: { id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "dashboard", label: "PDCA & Plan", icon: LayoutDashboard },
   { id: "mock", label: "Simulate Exam", icon: ClipboardCheck },
+  { id: "custom_exam", label: "Custom Exam", icon: Wand2 },
+  { id: "scoring", label: "Scoring", icon: Award },
+  { id: "arena", label: "Arena", icon: Swords },
   { id: "analytics", label: "Score Analytics", icon: BarChart3 },
   { id: "listening", label: "Listening", icon: Headphones },
   { id: "reading", label: "Reading", icon: BookOpen },
   { id: "writing", label: "Writing & Trans.", icon: PenTool },
-  { id: "vocab", label: "Mistakes & Flashcards", icon: BookMarked },
+  { id: "errors", label: "Error Replay", icon: RotateCcw },
+  { id: "vocab", label: "FlashCard", icon: BookMarked },
   { id: "demo", label: "Demo & Guide", icon: Compass },
 ];
 
@@ -169,26 +185,33 @@ export function AppShell() {
   const [activeTab, setActiveTab] = useState<MainTab>("dashboard");
   const [subHint, setSubHint] = useState<string | undefined>(undefined);
   const [navHydrated, setNavHydrated] = useState(false);
-  const [menuPosition, setMenuPosition] = useState<"top" | "left">("top");
+  const [menuPosition, setMenuPosition] = useState<MenuPosition>("top");
   const [menuHidden, setMenuHidden] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
 
-  // Restore last active tab, subsection & menu position (Top vs Left)
+  // Restore last active tab, subsection & menu position (Top / Right / Left)
   useEffect(() => {
     try {
       const savedPos = window.localStorage.getItem(MENU_POSITION_STORAGE_KEY);
-      if (savedPos === "left" || savedPos === "top") {
+      if (savedPos === "left" || savedPos === "right" || savedPos === "top") {
         setMenuPosition(savedPos);
       }
       const savedHidden = window.localStorage.getItem(MENU_HIDDEN_STORAGE_KEY);
       if (savedHidden === "1") {
         setMenuHidden(true);
       }
-      const raw = window.localStorage.getItem(REENTRY_NAV_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { activeTab?: MainTab; subHint?: string };
-        if (parsed.activeTab && NAV_ITEMS.some((item) => item.id === parsed.activeTab)) {
-          setActiveTab(parsed.activeTab);
-          if (typeof parsed.subHint === "string") setSubHint(parsed.subHint);
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get("tab") as MainTab | null;
+      if (urlTab && NAV_ITEMS.some((item) => item.id === urlTab)) {
+        setActiveTab(urlTab);
+      } else {
+        const raw = window.localStorage.getItem(REENTRY_NAV_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { activeTab?: MainTab; subHint?: string };
+          if (parsed.activeTab && NAV_ITEMS.some((item) => item.id === parsed.activeTab)) {
+            setActiveTab(parsed.activeTab);
+            if (typeof parsed.subHint === "string") setSubHint(parsed.subHint);
+          }
         }
       }
     } catch {
@@ -210,16 +233,13 @@ export function AppShell() {
     });
   };
 
-  const toggleMenuPosition = () => {
-    setMenuPosition((prev) => {
-      const next = prev === "top" ? "left" : "top";
-      try {
-        window.localStorage.setItem(MENU_POSITION_STORAGE_KEY, next);
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
+  const changeMenuPosition = (next: MenuPosition) => {
+    setMenuPosition(next);
+    try {
+      window.localStorage.setItem(MENU_POSITION_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
   };
 
   useEffect(() => {
@@ -235,7 +255,6 @@ export function AppShell() {
   }, [navHydrated, activeTab, subHint]);
   const [deviceClass, setDeviceClass] = useState<DeviceClass>("pc");
   const [deviceFonts, setDeviceFonts] = useState<DeviceFontMap>(DEFAULT_DEVICE_FONTS);
-  const [fontConfigOpen, setFontConfigOpen] = useState(false);
 
   // 3-panel desktop state (default: Function open, AI Coach & Demo minimized)
   const [openPanels, setOpenPanels] = useState<OpenPanels>(DEFAULT_OPEN_PANELS);
@@ -472,6 +491,7 @@ export function AppShell() {
   const [vocab, setVocab] = useState<VocabCard[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [exam, setExam] = useState<{ id: string; title: string; quality_score: number; payload: any } | null>(null);
+  const [examList, setExamList] = useState<ExamCatalogItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -502,6 +522,7 @@ export function AppShell() {
       setAnalytics(an);
       setMistakes(mk.mistakes);
       setVocab(vc.cards);
+      setExamList(exList.exams);
       if (exList.exams.length > 0 && !exam) {
         const full = await api.getExam(exList.exams[0].id);
         setExam(full);
@@ -614,6 +635,7 @@ export function AppShell() {
         <AnalyticsPanel
           analytics={analytics}
           onNavigate={handleNavigate}
+          onTargetUpdated={() => void loadAll()}
           onDrillToChat={(prompt, slice) =>
             triggerChat(prompt, {
               active_tab: "analytics",
@@ -632,6 +654,7 @@ export function AppShell() {
           onSyncContext={(patch) => setChatContext((prev) => ({ ...prev, ...patch }))}
           onAskChat={(prompt, patch) => triggerChat(prompt, patch)}
           onSubmitted={() => void loadAll()}
+          onNavigateArea={handleNavigate}
         />
       )}
 
@@ -642,6 +665,7 @@ export function AppShell() {
           initialSubsection={subHint}
           onAskChat={(prompt, patch) => triggerChat(prompt, patch)}
           onSubmitted={() => void loadAll()}
+          onNavigateArea={handleNavigate}
         />
       )}
 
@@ -653,14 +677,15 @@ export function AppShell() {
           initialSub={subHint}
           onAskChat={(prompt) => triggerChat(prompt, { section: "writing" })}
           onSubmitted={() => void loadAll()}
+          onNavigateArea={handleNavigate}
         />
       )}
 
-      {activeTab === "vocab" && (
-        <VocabMistakePanel
-          mistakes={mistakes}
-          vocab={vocab}
-          onRefresh={() => void loadAll()}
+      {activeTab === "errors" && (
+        <ErrorReplayPanel
+          section="all"
+          title="Error Replay · All Areas"
+          onRefreshParent={() => void loadAll()}
           onAskChat={(prompt, extra) => triggerChat(prompt, extra)}
           onPracticeSimilar={(section, subsection) => {
             const tab: MainTab =
@@ -674,6 +699,41 @@ export function AppShell() {
               : subsection;
             handleNavigate(tab, cleanedSub);
           }}
+          onNavigateArea={handleNavigate}
+        />
+      )}
+
+      {activeTab === "vocab" && (
+        <FlashcardStudio
+          onRefreshParent={() => void loadAll()}
+          onAskChat={(prompt, extra) => triggerChat(prompt, extra)}
+        />
+      )}
+
+      {activeTab === "custom_exam" && (
+        <CustomExamPanel
+          exams={examList}
+          selectedExamId={exam?.id || ""}
+          onSelectAndLaunch={async (examId, targetTab) => {
+            const full = await api.getExam(examId);
+            setExam(full);
+            setChatContext((prev) => ({ ...prev, exam_id: full.id }));
+            handleNavigate(targetTab);
+          }}
+          onExamGenerated={async (newExamId) => {
+            const [exList, full] = await Promise.all([api.listExams(), api.getExam(newExamId)]);
+            setExamList(exList.exams);
+            setExam(full);
+            setChatContext((prev) => ({ ...prev, exam_id: full.id }));
+          }}
+        />
+      )}
+
+      {activeTab === "scoring" && <ScoringPanel onNavigate={handleNavigate} />}
+
+      {activeTab === "arena" && (
+        <MultiplayerArenaPanel
+          defaultDisplayName={authUser?.name || profile?.name || "Player"}
         />
       )}
 
@@ -687,308 +747,285 @@ export function AppShell() {
   );
 
   const ActiveIcon = activeNav.icon;
+  const isAdminUser = Boolean(
+    authUser?.authenticated && !authUser.is_guest && authUser.permissions?.includes("rbac:manage")
+  );
+  const isSignedIn = Boolean(authUser?.authenticated && !authUser.is_guest);
+
+  const renderSideMenu = (side: "left" | "right") => (
+    <aside
+      className={`flex w-52 shrink-0 flex-col justify-between bg-white p-2.5 overflow-y-auto ${
+        side === "left" ? "border-r border-slate-200" : "border-l border-slate-200"
+      }`}
+    >
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-1.5 px-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Link
+              href="/"
+              title="Back to All Apps Portal"
+              className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1 text-slate-600 hover:bg-slate-100 hover:text-indigo-700"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </Link>
+            <Link
+              href="/society"
+              title="WAI Society & Marketplace"
+              className="shrink-0 rounded-lg border border-amber-200 bg-amber-50 p-1 text-amber-700 hover:bg-amber-100"
+            >
+              <Globe2 className="h-3.5 w-3.5" />
+            </Link>
+            <span className="truncate rounded-lg bg-indigo-600 px-2 py-1 text-xs font-extrabold tracking-wide text-white">
+              Exam4CET6WAI
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={toggleMenuHidden}
+            title="Hide menu"
+            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5 text-[11px] text-slate-600">
+          <span>
+            Score <strong>{roi.milestone.current_score}</strong>/{profile.target_score}
+          </span>
+          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700">
+            {plan.days_remaining}d
+          </span>
+        </div>
+
+        <nav aria-label="Function menu" className="space-y-1">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleNavigate(id)}
+              className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                activeTab === id
+                  ? id === "demo"
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                    : "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {/* Unified Utility Controls (grouped right with the menu) */}
+      <div className="mt-4 space-y-1.5 border-t border-slate-200 pt-3">
+        <button
+          type="button"
+          onClick={() => setSetupModalOpen(true)}
+          className="w-full flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          <Settings className="h-3.5 w-3.5 text-indigo-600" />
+          <span>Setup</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setReportModalOpen(true)}
+          className="w-full flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          <Bug className="h-3.5 w-3.5 text-rose-500" />
+          <span>Report</span>
+        </button>
+
+        {isAdminUser && (
+          <Link
+            href="/admin"
+            className="w-full flex items-center gap-2 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            <Shield className="h-3.5 w-3.5 text-amber-300" />
+            <span>Admin Console</span>
+          </Link>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setAccountModalOpen(true)}
+          className={`w-full flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+            isSignedIn
+              ? "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          {isSignedIn && authUser ? (
+            <>
+              <Shield className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+              <span className="truncate flex-1 text-left">{authUser.name}</span>
+              <span className="rounded bg-indigo-600 px-1 py-0.2 text-[9px] uppercase text-white">
+                {authUser.role}
+              </span>
+            </>
+          ) : (
+            <>
+              <UserCircle2 className="h-3.5 w-3.5 text-slate-500" />
+              <span>Sign In</span>
+            </>
+          )}
+        </button>
+      </div>
+    </aside>
+  );
 
   return (
     <AudioCoordinatorProvider>
-      <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
-        {/* Top Utility Header (stays consistently aligned in both Top and Left menu modes) */}
-        <header className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 py-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
-              Exam4CET6WAI
-            </span>
+      <div className="relative flex h-screen flex-col overflow-hidden bg-slate-50">
+        {/* Floating Restore Bar when Menu is Hidden */}
+        {menuHidden && (
+          <div
+            className={`fixed top-2 z-40 flex items-center gap-1.5 ${
+              menuPosition === "left" ? "left-3" : "right-3"
+            }`}
+          >
             <button
               type="button"
               onClick={toggleMenuHidden}
-              title={menuHidden ? "Restore function menu" : "Hide function menu area"}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                menuHidden
-                  ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              }`}
+              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white/95 px-3 py-1 text-xs font-semibold text-indigo-700 shadow-md hover:bg-indigo-50"
             >
-              {menuHidden ? (
-                <>
-                  <Eye className="h-3.5 w-3.5" />
-                  Show Menu
-                </>
-              ) : (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" />
-                  Hide Menu
-                </>
-              )}
+              <Eye className="h-3.5 w-3.5" /> Show Menu
             </button>
-            {!menuHidden && (
+            <button
+              type="button"
+              onClick={() => setSetupModalOpen(true)}
+              title="Open Setup"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 p-1.5 text-slate-700 shadow-md hover:bg-slate-50"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Unified Top Bar (shown on all screens in Top mode, and mobile/tablet when Desktop is Left/Right) */}
+        {!menuHidden && (
+          <header
+            className={`flex ${
+              menuPosition !== "top" ? "lg:hidden" : ""
+            } shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 py-1.5`}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto">
+              <Link
+                href="/"
+                title="Back to All Apps Portal"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-indigo-700"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Apps</span>
+              </Link>
+              <Link
+                href="/society"
+                title="WAI Society & Marketplace"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                <Globe2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Society</span>
+              </Link>
+              <span className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
+                Exam4CET6WAI
+              </span>
+              <nav aria-label="Function menu" className="flex items-center gap-1">
+                {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleNavigate(id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      activeTab === id
+                        ? id === "demo"
+                          ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                          : "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </nav>
+            </div>
+
+            {/* Unified Utility Controls aligned with Top Menu */}
+            <div className="flex items-center gap-1.5 shrink-0 border-l border-slate-200 pl-2">
               <button
                 type="button"
-                onClick={toggleMenuPosition}
-                title={menuPosition === "top" ? "Flip function menu to Left sidebar" : "Flip function menu to Top bar"}
-                className="hidden lg:inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                onClick={() => setSetupModalOpen(true)}
+                title="Workspace Setup (Menu position, Panels, Font size, Voice)"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
-                {menuPosition === "top" ? (
+                <Settings className="h-3.5 w-3.5 text-indigo-600" />
+                <span className="hidden sm:inline">Setup</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(true)}
+                title="Report a Bug or Enhancement Request"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Bug className="h-3.5 w-3.5 text-rose-500" />
+                <span className="hidden sm:inline">Report</span>
+              </button>
+
+              {isAdminUser && (
+                <Link
+                  href="/admin"
+                  title="Open Full Admin Console & Exam Generation Studio"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Shield className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Admin</span>
+                </Link>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  isSignedIn
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+                title={
+                  isSignedIn && authUser
+                    ? `Signed in as ${authUser.name} (${authUser.role})`
+                    : "Guest Mode — click to Sign In, Register, or connect WeChat"
+                }
+              >
+                {isSignedIn && authUser ? (
                   <>
-                    <PanelLeft className="h-3.5 w-3.5" />
-                    Left Menu
+                    <Shield className="h-3.5 w-3.5 text-indigo-600" />
+                    <span className="max-w-[90px] truncate">{authUser.name}</span>
+                    <span className="hidden sm:inline rounded bg-indigo-600 px-1.5 py-0.2 text-[9px] uppercase text-white">
+                      {authUser.role}
+                    </span>
                   </>
                 ) : (
                   <>
-                    <PanelTop className="h-3.5 w-3.5" />
-                    Top Menu
+                    <UserCircle2 className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Sign In</span>
                   </>
                 )}
               </button>
-            )}
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            {/* Desktop 3-Panel Minimize / Restore Controls */}
-            <div
-              className="hidden lg:flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5"
-              role="group"
-              aria-label="Workspace panels"
-            >
               <button
                 type="button"
-                onClick={() => togglePanel("main")}
-                disabled={openPanels.main && openCount <= 1}
-                aria-pressed={openPanels.main}
-                title={
-                  openPanels.main
-                    ? openCount <= 1
-                      ? "At least one panel must stay open"
-                      : "Minimize Function panel"
-                    : "Restore Function panel"
-                }
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed ${
-                  openPanels.main
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                }`}
+                onClick={toggleMenuHidden}
+                title="Hide menu bar"
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
-                <ActiveIcon className="h-3 w-3" />
-                Function
-              </button>
-              <button
-                type="button"
-                onClick={() => togglePanel("chat")}
-                disabled={openPanels.chat && openCount <= 1}
-                aria-pressed={openPanels.chat}
-                title={
-                  openPanels.chat
-                    ? openCount <= 1
-                      ? "At least one panel must stay open"
-                      : "Minimize AI Coach panel"
-                    : "Restore AI Coach panel"
-                }
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed ${
-                  openPanels.chat
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                }`}
-              >
-                <MessageSquare className="h-3 w-3" />
-                AI Coach
-              </button>
-              <button
-                type="button"
-                onClick={() => togglePanel("demo")}
-                disabled={openPanels.demo && openCount <= 1}
-                aria-pressed={openPanels.demo}
-                title={
-                  openPanels.demo
-                    ? openCount <= 1
-                      ? "At least one panel must stay open"
-                      : "Minimize Demo & Assist panel"
-                    : "Restore Demo & Assist panel"
-                }
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed ${
-                  openPanels.demo
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                }`}
-              >
-                <Compass className="h-3 w-3" />
-                Demo &amp; Assist
+                <EyeOff className="h-3.5 w-3.5" />
               </button>
             </div>
-
-            {/* Per-Device Configurable Font Size Picker */}
-            <div className="relative">
-              <div
-                className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5"
-                role="group"
-                aria-label="Font size"
-              >
-                <button
-                  type="button"
-                  onClick={() => setFontConfigOpen((v) => !v)}
-                  title={`Configure font sizes per device (Active: ${deviceClass.toUpperCase()} ${activeFontPx}px)`}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200/70"
-                >
-                  <Type className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  <span className="hidden sm:inline uppercase text-[10px] text-slate-500">{deviceClass}</span>
-                  <span className="tabular-nums text-indigo-700">{activeFontPx}px</span>
-                </button>
-                {DEVICE_FONT_PRESETS[deviceClass].map((opt) => (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    title={`${deviceClass.toUpperCase()} ${opt.label} (${opt.px}px)`}
-                    aria-pressed={activeFontPx === opt.px}
-                    onClick={() => setDeviceFontPx(deviceClass, opt.px)}
-                    className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                      activeFontPx === opt.px
-                        ? "bg-indigo-600 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              {fontConfigOpen && (
-                <div className="absolute right-0 mt-1.5 z-50 w-64 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900">Font Size by Device</span>
-                    <button
-                      type="button"
-                      onClick={() => setDeviceFonts(DEFAULT_DEVICE_FONTS)}
-                      className="text-[11px] font-medium text-indigo-600 hover:underline"
-                    >
-                      Reset Defaults
-                    </button>
-                  </div>
-                  {(["pc", "tablet", "mobile"] as DeviceClass[]).map((dev) => (
-                    <div key={dev} className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-700 uppercase">
-                          {dev}
-                          {dev === deviceClass && (
-                            <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.2 text-[9px] text-indigo-700">
-                              Active
-                            </span>
-                          )}
-                        </span>
-                        <span className="tabular-nums font-bold text-indigo-700">{deviceFonts[dev]}px</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={MIN_FONT_PX}
-                        max={MAX_FONT_PX}
-                        step={1}
-                        value={deviceFonts[dev]}
-                        onChange={(e) => setDeviceFontPx(dev, Number(e.target.value))}
-                        className="w-full accent-indigo-600"
-                      />
-                    </div>
-                  ))}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setFontConfigOpen(false)}
-                      className="rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Score & Days Remaining */}
-            <div className="hidden 2xl:flex items-center gap-2 text-xs text-slate-600">
-              <span>
-                Est. <strong>{profile.estimated_score}</strong> / {profile.target_score}
-              </span>
-              <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                {plan.days_remaining}d left
-              </span>
-            </div>
-
-            {/* Report Bug / ER Button */}
-            <button
-              type="button"
-              onClick={() => setReportModalOpen(true)}
-              title="Report a Bug or Enhancement Request"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Bug className="h-3.5 w-3.5 text-rose-500" />
-              <span className="hidden sm:inline">Report</span>
-            </button>
-
-            {/* Dedicated Admin Console Link (visible to admins) */}
-            {authUser?.authenticated && !authUser.is_guest && authUser.permissions?.includes("rbac:manage") && (
-              <Link
-                href="/admin"
-                title="Open Full Admin Console & Data Analysis"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <Shield className="h-3.5 w-3.5 text-amber-300" />
-                <span>Admin</span>
-              </Link>
-            )}
-
-            {/* Account / Sign In & RBAC Button */}
-            <button
-              type="button"
-              onClick={() => setAccountModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                authUser?.authenticated && !authUser.is_guest
-                  ? "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
-                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-              title={
-                authUser?.authenticated && !authUser.is_guest
-                  ? `Signed in as ${authUser.name} (${authUser.role})`
-                  : "Guest Mode — click to Sign In, Register, or connect WeChat"
-              }
-            >
-              {authUser?.authenticated && !authUser.is_guest ? (
-                <>
-                  <Shield className="h-3.5 w-3.5 text-indigo-600" />
-                  <span className="max-w-[96px] truncate">{authUser.name}</span>
-                  <span className="hidden sm:inline rounded bg-indigo-600 px-1.5 py-0.2 text-[9px] uppercase text-white">
-                    {authUser.role}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <UserCircle2 className="h-3.5 w-3.5 text-slate-500" />
-                  <span>Sign In</span>
-                </>
-              )}
-            </button>
-          </div>
-        </header>
-
-        {/* Dedicated Top Function Menu Strip (shown on all screens in Top mode, and mobile/tablet in Left mode) */}
-        {!menuHidden && (
-          <nav
-            aria-label="Function menu"
-            className={`flex ${
-              menuPosition === "left" ? "lg:hidden" : ""
-            } shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-4 py-1.5`}
-          >
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleNavigate(id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  activeTab === id
-                    ? id === "demo"
-                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                      : "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            ))}
-          </nav>
+          </header>
         )}
 
         {/* Mobile 3-Panel Switcher (< lg) */}
@@ -1020,38 +1057,8 @@ export function AppShell() {
 
         {/* Desktop 3-Panel Workspace (lg+) */}
         <div ref={workspaceRef} className="hidden lg:flex flex-1 overflow-hidden">
-          {/* Optional Left Function Sidebar (when flipped to Left and not hidden) */}
-          {!menuHidden && menuPosition === "left" && (
-            <aside className="flex w-48 shrink-0 flex-col justify-between border-r border-slate-200 bg-white p-2.5 overflow-y-auto">
-              <nav className="space-y-1">
-                {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => handleNavigate(id)}
-                    className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                      activeTab === id
-                        ? id === "demo"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-indigo-50 text-indigo-700"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{label}</span>
-                  </button>
-                ))}
-              </nav>
-              <button
-                type="button"
-                onClick={toggleMenuPosition}
-                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
-              >
-                <PanelTop className="h-3.5 w-3.5" />
-                Flip to Top
-              </button>
-            </aside>
-          )}
+          {/* Optional Left Unified Menu & Controls Sidebar */}
+          {!menuHidden && menuPosition === "left" && renderSideMenu("left")}
 
           {/* Panel 1: Main Function Panel */}
           {openPanels.main && (
@@ -1185,6 +1192,9 @@ export function AppShell() {
               />
             </div>
           )}
+
+          {/* Optional Right Unified Menu & Controls Sidebar */}
+          {!menuHidden && menuPosition === "right" && renderSideMenu("right")}
         </div>
 
         {/* Mobile Single-Panel Workspace (< lg) */}
@@ -1225,6 +1235,26 @@ export function AppShell() {
           onClose={() => setReportModalOpen(false)}
           activeTab={activeTab}
           deviceClass={deviceClass}
+        />
+        <SetupModal
+          open={setupModalOpen}
+          onClose={() => setSetupModalOpen(false)}
+          menuPosition={menuPosition}
+          onChangeMenuPosition={changeMenuPosition}
+          menuHidden={menuHidden}
+          onToggleMenuHidden={toggleMenuHidden}
+          openPanels={openPanels}
+          openCount={openCount}
+          onTogglePanel={togglePanel}
+          deviceClass={deviceClass}
+          deviceFonts={deviceFonts}
+          devicePresets={DEVICE_FONT_PRESETS}
+          minFontPx={MIN_FONT_PX}
+          maxFontPx={MAX_FONT_PX}
+          onChangeDeviceFont={setDeviceFontPx}
+          onResetFonts={() => setDeviceFonts(DEFAULT_DEVICE_FONTS)}
+          onOpenAccount={() => setAccountModalOpen(true)}
+          onOpenReport={() => setReportModalOpen(true)}
         />
       </div>
     </AudioCoordinatorProvider>

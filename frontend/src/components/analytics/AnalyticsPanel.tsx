@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, BarChart3, Clock, Loader2, MessageSquare, TrendingUp, X } from "lucide-react";
+import { AlertTriangle, Award, BarChart3, Clock, Loader2, MessageSquare, TrendingUp, X } from "lucide-react";
 import { WholeExamFeedbackReport } from "@/components/pdca/WholeExamFeedbackReport";
 import { api } from "@/lib/api";
 import type { AttemptDetail, MainTab, MistakeItem, ScoreAnalytics } from "@/lib/types";
@@ -10,9 +10,14 @@ interface Props {
   analytics: ScoreAnalytics;
   onDrillToChat: (prompt: string, slice: Record<string, unknown>) => void;
   onNavigate?: (tab: MainTab, subsection?: string) => void;
+  onTargetUpdated?: () => void;
 }
 
-export function AnalyticsPanel({ analytics, onDrillToChat, onNavigate }: Props) {
+export function AnalyticsPanel({ analytics, onDrillToChat, onNavigate, onTargetUpdated }: Props) {
+  const [updatingGoal, setUpdatingGoal] = useState(false);
+  const [customTarget, setCustomTarget] = useState<number>(
+    analytics.summary.suggested_final_target ?? analytics.summary.next_level_target
+  );
   const [drillFilter, setDrillFilter] = useState<{ section?: string; error_type?: string } | null>(null);
   const [drillItems, setDrillItems] = useState<MistakeItem[]>([]);
   const [suggestedPrompt, setSuggestedPrompt] = useState<string>("");
@@ -58,12 +63,66 @@ export function AnalyticsPanel({ analytics, onDrillToChat, onNavigate }: Props) 
   const { summary, timeline, section_comparison, error_tags, pacing } = analytics;
   const maxTimeline = Math.max(550, ...timeline.map((t) => t.total_score));
 
+  const handleUpdateFinalTarget = async (nextScore: number) => {
+    setUpdatingGoal(true);
+    try {
+      await api.regeneratePlan({ target_score: nextScore });
+      onTargetUpdated?.();
+    } finally {
+      setUpdatingGoal(false);
+    }
+  };
+
+  const goalAchieved = Boolean(summary.goal_reached || summary.latest_total >= summary.final_target);
+  const suggestedGoal = summary.suggested_final_target ?? summary.next_level_target;
+
   return (
     <div className="space-y-6">
+      {/* Congratulations Banner when Final Target is Achieved */}
+      {goalAchieved && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Award className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-bold text-emerald-950">
+                Congratulations! You&apos;ve reached your Final Target of {summary.final_target} (Latest Score: {summary.latest_total})!
+              </h2>
+              <p className="text-xs text-emerald-800 mt-0.5">
+                Ready to push higher? Update your Final Exam Goal to lock in your next CET-6 milestone.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={customTarget}
+              onChange={(e) => setCustomTarget(Number(e.target.value))}
+              className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+              aria-label="New final target score"
+            >
+              {[460, 500, 550, 600, 650, 700]
+                .filter((s) => s > summary.latest_total)
+                .map((s) => (
+                  <option key={s} value={s}>
+                    New Goal: {s}
+                  </option>
+                ))}
+            </select>
+            <button
+              type="button"
+              disabled={updatingGoal}
+              onClick={() => void handleUpdateFinalTarget(customTarget || suggestedGoal)}
+              className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {updatingGoal ? "Updating..." : `Update Final Target to ${customTarget || suggestedGoal}`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top KPI Comparison Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-medium text-slate-500">Latest Estimated Score</div>
+          <div className="text-xs font-medium text-slate-500">Latest Score</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-2xl font-bold text-slate-900">{summary.latest_total}</span>
             <span
@@ -77,15 +136,26 @@ export function AnalyticsPanel({ analytics, onDrillToChat, onNavigate }: Props) 
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-medium text-slate-500">Next Level Target</div>
+          <div className="text-xs font-medium text-slate-500">
+            {goalAchieved ? "Next Stretch Target" : "Next Level Target"}
+          </div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-2xl font-bold text-indigo-700">{summary.next_level_target}</span>
-            <span className="text-xs text-slate-500">-{summary.gap_to_next_target} pts gap</span>
+            <span className="text-xs text-slate-500">
+              {goalAchieved ? `+${summary.gap_to_next_target} pts stretch` : `-${summary.gap_to_next_target} pts gap`}
+            </span>
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="text-xs font-medium text-slate-500">Final Exam Goal</div>
-          <div className="mt-1 text-2xl font-bold text-slate-900">{summary.final_target}</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-900">{summary.final_target}</span>
+            {goalAchieved && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                Achieved
+              </span>
+            )}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="text-xs font-medium text-slate-500">Recorded Attempts</div>

@@ -144,6 +144,16 @@ def get_notification_settings(conn: sqlite3.Connection, mask_secrets: bool = Tru
         "mobile_webhook_url": row["mobile_webhook_url"],
         "notify_on_p0_p1": bool(row["notify_on_p0_p1"]),
         "notify_on_pr_ready": bool(row["notify_on_pr_ready"]),
+        "notify_on_auto_log": bool(row["notify_on_auto_log"]) if "notify_on_auto_log" in row.keys() else True,
+        "auto_log_slack": bool(row["auto_log_slack"]) if "auto_log_slack" in row.keys() else True,
+        "auto_log_email": bool(row["auto_log_email"]) if "auto_log_email" in row.keys() else True,
+        "auto_log_mobile": bool(row["auto_log_mobile"]) if "auto_log_mobile" in row.keys() else False,
+        "auto_log_wechat": bool(row["auto_log_wechat"]) if "auto_log_wechat" in row.keys() else False,
+        "notify_on_manual_report": bool(row["notify_on_manual_report"]) if "notify_on_manual_report" in row.keys() else True,
+        "manual_report_slack": bool(row["manual_report_slack"]) if "manual_report_slack" in row.keys() else True,
+        "manual_report_email": bool(row["manual_report_email"]) if "manual_report_email" in row.keys() else True,
+        "manual_report_mobile": bool(row["manual_report_mobile"]) if "manual_report_mobile" in row.keys() else False,
+        "manual_report_wechat": bool(row["manual_report_wechat"]) if "manual_report_wechat" in row.keys() else False,
         "updated_at": row["updated_at"],
         "recent_logs": [dict(r) for r in logs],
     }
@@ -168,6 +178,16 @@ def update_notification_settings(conn: sqlite3.Connection, patch: Dict[str, Any]
         "mobile_webhook_url",
         "notify_on_p0_p1",
         "notify_on_pr_ready",
+        "notify_on_auto_log",
+        "auto_log_slack",
+        "auto_log_email",
+        "auto_log_mobile",
+        "auto_log_wechat",
+        "notify_on_manual_report",
+        "manual_report_slack",
+        "manual_report_email",
+        "manual_report_mobile",
+        "manual_report_wechat",
     }
     updates: Dict[str, Any] = {}
     for k, v in patch.items():
@@ -392,7 +412,54 @@ def create_issue_report(
 
     settings = get_notification_settings(conn, mask_secrets=False)
     alerts: List[Dict[str, Any]] = []
-    if settings["notify_on_p0_p1"] and priority in ("P0", "P1"):
+    is_auto_log = ctx.get("source") == "auto_log_monitor"
+    if is_auto_log:
+        if settings.get("notify_on_auto_log", True):
+            auto_channels = [
+                ch
+                for ch in ("slack", "email", "mobile", "wechat")
+                if settings.get(f"auto_log_{ch}", ch in ("slack", "email"))
+            ]
+            if auto_channels:
+                alerts = dispatch_alert(
+                    conn,
+                    event_type="auto_log_error",
+                    title=f"[AUTO-LOG {priority}] {report['title']}",
+                    body=(
+                        f"Endpoint: {ctx.get('method', '')} {ctx.get('path', '')} | HTTP {ctx.get('status_code', 500)}\n"
+                        f"Error: {ctx.get('last_error', '')}\n{description[:500]}"
+                    ),
+                    report_id=report_id,
+                    channels_filter=auto_channels,
+                )
+    elif settings.get("notify_on_manual_report", True):
+        manual_channels = [
+            ch
+            for ch in ("slack", "email", "mobile", "wechat")
+            if settings.get(f"manual_report_{ch}", ch in ("slack", "email"))
+        ]
+        if manual_channels:
+            contact_line = " | ".join(
+                p
+                for p in (
+                    f"Email: {contact_email}" if contact_email else "",
+                    f"Contact: {contact_info}" if contact_info else "",
+                )
+                if p
+            )
+            alerts = dispatch_alert(
+                conn,
+                event_type="manual_issue_report",
+                title=f"[MANUAL {priority} {report_type.upper()}] {report['title']}",
+                body=(
+                    f"Impact: {impact} | Tab: {active_tab or 'general'} | Reporter: {reporter_name}\n"
+                    f"{(contact_line + chr(10)) if contact_line else ''}"
+                    f"Reason: {triage_reason}\n{description[:400]}"
+                ),
+                report_id=report_id,
+                channels_filter=manual_channels,
+            )
+    elif settings["notify_on_p0_p1"] and priority in ("P0", "P1"):
         alerts = dispatch_alert(
             conn,
             event_type="p0_p1_report",

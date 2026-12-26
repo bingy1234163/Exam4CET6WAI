@@ -1,5 +1,5 @@
-import { AppShell } from "@/components/workspace/AppShell";
+import { PortalHome } from "@/components/portal/PortalHome";
 
 export default function HomePage() {
-  return <AppShell />;
+  return <PortalHome />;
 }

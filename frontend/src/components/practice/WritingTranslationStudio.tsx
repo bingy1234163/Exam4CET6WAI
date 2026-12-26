@@ -4,9 +4,10 @@ import React, { useEffect, useState } from "react";
 import { PenTool, Sparkles } from "lucide-react";
 import { CopyButton } from "@/components/common/CopyButton";
 import { AreaPdcaBar } from "@/components/pdca/AreaPdcaBar";
+import { ErrorReplayPanel } from "@/components/practice/ErrorReplayPanel";
 import { PracticeSimilarBar } from "@/components/practice/PracticeSimilarBar";
 import { api } from "@/lib/api";
-import type { RubricResult, SimilarPracticeResponse } from "@/lib/types";
+import type { MainTab, RubricResult, SimilarPracticeResponse } from "@/lib/types";
 
 interface Props {
   examId: string;
@@ -17,6 +18,7 @@ interface Props {
   initialSub?: string;
   onAskChat?: (prompt: string) => void;
   onSubmitted: () => void;
+  onNavigateArea?: (tab: MainTab, subHint?: string) => void;
 }
 
 export function WritingTranslationStudio({
@@ -26,10 +28,12 @@ export function WritingTranslationStudio({
   initialSub,
   onAskChat,
   onSubmitted,
+  onNavigateArea,
 }: Props) {
   const [sub, setSub] = useState<"writing" | "translation">(
     initialSub === "translation" ? "translation" : "writing"
   );
+  const [showErrorReplay, setShowErrorReplay] = useState(false);
   const [essay, setEssay] = useState("");
   const [translation, setTranslation] = useState("");
   const [result, setResult] = useState<RubricResult | null>(null);
@@ -189,15 +193,16 @@ export function WritingTranslationStudio({
           setErrorMsg(null);
         }}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => {
+            setShowErrorReplay(false);
             setSub("writing");
             setSimilarItem(null);
             setResult(null);
           }}
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-            sub === "writing"
+            !showErrorReplay && sub === "writing"
               ? "bg-indigo-600 text-white"
               : "bg-white border border-slate-200 text-slate-700"
           }`}
@@ -206,19 +211,55 @@ export function WritingTranslationStudio({
         </button>
         <button
           onClick={() => {
+            setShowErrorReplay(false);
             setSub("translation");
             setSimilarItem(null);
             setResult(null);
           }}
           className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-            sub === "translation"
+            !showErrorReplay && sub === "translation"
               ? "bg-indigo-600 text-white"
               : "bg-white border border-slate-200 text-slate-700"
           }`}
         >
           Translation ZH→EN (15% · 106.5 pts)
         </button>
+        <button
+          type="button"
+          onClick={() => setShowErrorReplay((v) => !v)}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+            showErrorReplay
+              ? "bg-rose-600 text-white"
+              : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+          }`}
+        >
+          Error Replay
+        </button>
       </div>
+
+      {showErrorReplay ? (
+        <ErrorReplayPanel
+          section="writing"
+          title="Writing & Translation · Error Replay"
+          onRefreshParent={onSubmitted}
+          onAskChat={(prompt) => onAskChat?.(prompt)}
+          onPracticeSimilar={(_sec, subsection) => {
+            if (subsection === "writing" || subsection === "translation") {
+              setSub(subsection);
+            }
+            setShowErrorReplay(false);
+          }}
+          onNavigateArea={(tab, hint) => {
+            if (tab === "writing") {
+              if (hint === "writing" || hint === "translation") setSub(hint);
+              setShowErrorReplay(false);
+            } else {
+              onNavigateArea?.(tab, hint);
+            }
+          }}
+        />
+      ) : (
+        <>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 text-sm leading-relaxed text-slate-800 select-text">
@@ -342,6 +383,8 @@ export function WritingTranslationStudio({
             );
           })()}
         </div>
+      )}
+        </>
       )}
     </div>
   );
