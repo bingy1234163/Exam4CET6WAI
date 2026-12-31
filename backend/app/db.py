@@ -498,6 +498,30 @@ def init_db(db_path: Optional[Path] = None) -> None:
         ]:
             if col_name not in vc_cols:
                 conn.execute(ddl)
+        # Deduplicate any pre-existing repeated vocab_cards per (user_id, LOWER(TRIM(word)))
+        # Keep the card with highest reviews_count, richest phonetic/meaning, and earliest rowid
+        conn.execute(
+            """
+            DELETE FROM vocab_cards
+            WHERE id NOT IN (
+                SELECT id FROM (
+                    SELECT
+                        id,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY user_id, LOWER(TRIM(word))
+                            ORDER BY
+                                reviews_count DESC,
+                                CASE WHEN phonetic != '' THEN 1 ELSE 0 END DESC,
+                                LENGTH(meaning) DESC,
+                                created_at ASC,
+                                id ASC
+                        ) AS rn
+                    FROM vocab_cards
+                )
+                WHERE rn = 1
+            )
+            """
+        )
         mistake_cols = {row["name"] for row in conn.execute("PRAGMA table_info(mistakes)").fetchall()}
         for col_name, ddl in [
             ("next_review_at", "ALTER TABLE mistakes ADD COLUMN next_review_at TEXT NOT NULL DEFAULT ''"),

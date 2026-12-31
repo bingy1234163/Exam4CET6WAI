@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -70,6 +71,8 @@ from .models import (
     SocietyAcquireRequest,
     SocietyChatPostRequest,
     SocietyPostCreateRequest,
+    WordbookLoadRequest,
+    FlashcardFileImportRequest,
 )
 from .services.admin_console import (
     ALL_PERMISSIONS,
@@ -123,6 +126,11 @@ from .services.flashcard_engine import (
     list_flashcards,
     review_flashcard,
     seed_cet6_wordbook,
+)
+from .services.wordbooks import (
+    import_flashcard_file,
+    list_wordbooks,
+    load_wordbook,
 )
 from .services.fun_vocab_pack import generate_fun_word_pack
 from .services.log_viewer import (
@@ -1306,6 +1314,66 @@ def flashcards_import_csv(
     try:
         res = import_csv_cards(conn, user_id, body.csv_text, deck_id=body.deck_id)
         return {**res, "decks": list_decks(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.get("/api/flashcards/wordbooks")
+def flashcards_wordbooks(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        return {"wordbooks": list_wordbooks(conn, user_id)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/wordbooks/{book_id}/load")
+def flashcards_wordbook_load(
+    book_id: str,
+    body: WordbookLoadRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        res = load_wordbook(conn, user_id, book_id=book_id, batch_size=body.batch_size)
+        return {
+            **res,
+            "decks": list_decks(conn, user_id),
+            "wordbooks": list_wordbooks(conn, user_id),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/flashcards/import-file")
+def flashcards_import_file(
+    body: FlashcardFileImportRequest,
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    conn = _user_conn(user_id)
+    try:
+        try:
+            raw_bytes = base64.b64decode(body.content_base64, validate=False)
+        except Exception as exc:
+            raise ValueError("Invalid base64 file payload") from exc
+        if len(raw_bytes) > 15 * 1024 * 1024:
+            raise ValueError("File exceeds 15MB import limit")
+        res = import_flashcard_file(
+            conn,
+            user_id=user_id,
+            filename=body.filename,
+            raw_bytes=raw_bytes,
+            deck_id=body.deck_id,
+        )
+        return {
+            **res,
+            "decks": list_decks(conn, user_id),
+            "wordbooks": list_wordbooks(conn, user_id),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         conn.close()
 

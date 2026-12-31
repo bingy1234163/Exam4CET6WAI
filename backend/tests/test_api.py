@@ -1388,6 +1388,129 @@ def test_wai_society_ecosystem_wallet_marketplace_chat_and_plaza(client: TestCli
     assert liked.json()["posts"][0]["likes"] >= 1
 
 
+def test_flashcards_no_repeated_words_across_decks_and_guest_merge(client: TestClient) -> None:
+    guest = {"X-Session-Id": "guest-dedup-1"}
+    # Trigger guest demo seeding + add a word in context deck, then try adding same word in custom deck
+    r0 = client.get("/api/flashcards/cards", headers=guest)
+    assert r0.status_code == 200
+    c1 = client.post(
+        "/api/flashcards/cards",
+        headers=guest,
+        json={"word": "Resilient", "meaning": "有韧性的", "deck_id": "context"},
+    )
+    assert c1.status_code == 200
+    c2 = client.post(
+        "/api/flashcards/cards",
+        headers=guest,
+        json={"word": " resilient ", "meaning": "能迅速恢复的", "phonetic": "/rɪˈzɪliənt/", "deck_id": "custom"},
+    )
+    assert c2.status_code == 200
+    assert c2.json()["card"]["id"] == c1.json()["card"]["id"]
+    assert c2.json()["card"]["phonetic"] == "/rɪˈzɪliənt/"
+
+    # Seed CET-6 core wordbook (which also contains 'resilient') -> must not duplicate 'resilient'
+    seeded = client.post("/api/flashcards/seed-cet6", headers=guest)
+    assert seeded.status_code == 200
+    all_cards = client.get("/api/flashcards/cards?deck_id=all&filter_mode=all", headers=guest).json()["cards"]
+    words_lower = [c["word"].strip().lower() for c in all_cards]
+    assert len(words_lower) == len(set(words_lower))
+
+    # Register an account from the guest session -> demo-seeded words must not duplicate
+    reg = client.post(
+        "/api/auth/register",
+        headers=guest,
+        json={"username": "dedup_fc_student", "password": "Password123!", "display_name": "Dedup Student"},
+    )
+    assert reg.status_code == 200
+    token = reg.json()["token"]
+    auth_h = {"Authorization": f"Bearer {token}"}
+    acct_cards = client.get("/api/flashcards/cards?deck_id=all&filter_mode=all", headers=auth_h).json()["cards"]
+    acct_words = [c["word"].strip().lower() for c in acct_cards]
+    assert len(acct_words) == len(set(acct_words))
+
+
+def test_wordbook_library_and_universal_file_import(client: TestClient) -> None:
+    import base64
+    import io
+    import json
+    import os
+    import sqlite3
+    import tempfile
+    import zipfile
+
+    headers = {"X-Session-Id": "wb-import-user"}
+
+    # 1. Wordbook catalog has 5 books including full 570 AWL
+    cat = client.get("/api/flashcards/wordbooks", headers=headers)
+    assert cat.status_code == 200
+    books = {b["id"]: b for b in cat.json()["wordbooks"]}
+    assert len(books) == 5
+    assert books["awl_academic"]["total_words"] == 570
+
+    # Batch load 50 from AWL
+    ld = client.post("/api/flashcards/wordbooks/awl_academic/load", headers=headers, json={"batch_size": 50})
+    assert ld.status_code == 200
+    assert ld.json()["added"] == 50
+    assert ld.json()["remaining"] == 520
+
+    # 2. Import Anki .apkg package (ZIP containing collection.anki2 SQLite)
+    with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
+        db_path = tf.name
+    try:
+        ac = sqlite3.connect(db_path)
+        ac.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT)")
+        ac.execute("INSERT INTO notes (id, flds) VALUES (1, ?)", ("<b>serendipity</b>\x1f意外发现珍奇事物的运气\x1fMeeting my study partner was pure serendipity.",))
+        ac.commit()
+        ac.close()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.write(db_path, arcname="collection.anki2")
+        apkg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    finally:
+        os.unlink(db_path)
+
+    r_apkg = client.post(
+        "/api/flashcards/import-file",
+        headers=headers,
+        json={"filename": "my_deck.apkg", "content_base64": apkg_b64, "deck_id": "custom"},
+    )
+    assert r_apkg.status_code == 200
+    assert r_apkg.json()["format"] == "anki_apkg"
+    assert r_apkg.json()["imported"] == 1
+
+    # 3. Import Chinese Windows GBK/ANSI CSV
+    gbk_bytes = "word,meaning,source_sentence\nebullient,热情洋溢的,She was ebullient after passing CET-6.\n".encode("gbk")
+    r_gbk = client.post(
+        "/api/flashcards/import-file",
+        headers=headers,
+        json={"filename": "gbk_list.csv", "content_base64": base64.b64encode(gbk_bytes).decode("ascii")},
+    )
+    assert r_gbk.status_code == 200
+    assert r_gbk.json()["imported"] == 1
+    assert r_gbk.json()["encoding"] in ("gb18030", "gbk")
+
+    # 4. Import JSON + Anki TSV (with duplicate word skipped)
+    tsv_bytes = "#separator:tab\nebullient\t热情洋溢的\nquixotic\t不切实际的\tA quixotic plan.\n".encode("utf-8")
+    r_tsv = client.post(
+        "/api/flashcards/import-file",
+        headers=headers,
+        json={"filename": "anki_export.txt", "content_base64": base64.b64encode(tsv_bytes).decode("ascii")},
+    )
+    assert r_tsv.status_code == 200
+    assert r_tsv.json()["imported"] == 1
+    assert r_tsv.json()["skipped_duplicates"] == 1
+
+    json_bytes = json.dumps([{"word": "perspicacious", "meaning": "有洞察力的"}]).encode("utf-8")
+    r_json = client.post(
+        "/api/flashcards/import-file",
+        headers=headers,
+        json={"filename": "words.json", "content_base64": base64.b64encode(json_bytes).decode("ascii")},
+    )
+    assert r_json.status_code == 200
+    assert r_json.json()["format"] == "json"
+    assert r_json.json()["imported"] == 1
+
+
 
 
 

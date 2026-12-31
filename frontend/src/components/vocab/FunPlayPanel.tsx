@@ -728,6 +728,7 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
       {game === "timed_rush" && (
         <TimedWordRushGame
           words={activeWords}
+          deckCards={deckCards}
           accent={accent}
           topicLabel={sourceMode === "topic" ? activeTopic : "My FlashCards"}
         />
@@ -1307,18 +1308,87 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
 /* ---------------- Timed Word Rush Sub-Component ---------------- */
 
 const RUSH_BEST_KEY = "exam4cet6wai_timed_word_rush_best";
+const RUSH_SUCCEEDED_KEY = "exam4cet6wai_timed_word_rush_succeeded";
 const WORD_FUSE_SECS = 10;
+
+type RushScope = "cet6" | "my_flashcards" | "interest_pack" | "all";
+
+const CET6_BUILTIN_RUSH_WORDS: FunPackWord[] = [
+  { word: "alleviate", pos: "v.", meaning: "缓解，减轻", meaning_en: "make pain or difficulty less severe" },
+  { word: "ambiguous", pos: "adj.", meaning: "模棱两可的，含糊不清的", meaning_en: "open to more than one interpretation" },
+  { word: "coherent", pos: "adj.", meaning: "连贯的，条理清晰的", meaning_en: "logical and consistent" },
+  { word: "compelling", pos: "adj.", meaning: "引人注目的，有说服力的", meaning_en: "evoking strong interest or conviction" },
+  { word: "consensus", pos: "n.", meaning: "共识，一致意见", meaning_en: "general agreement among a group" },
+  { word: "constraint", pos: "n.", meaning: "限制，约束", meaning_en: "a limitation or restriction" },
+  { word: "contradict", pos: "v.", meaning: "反驳，与……矛盾", meaning_en: "assert the opposite of a statement" },
+  { word: "correlate", pos: "v.", meaning: "相关联，相互影响", meaning_en: "have a mutual relationship or connection" },
+  { word: "credible", pos: "adj.", meaning: "可信的，可靠的", meaning_en: "able to be believed; convincing" },
+  { word: "deteriorate", pos: "v.", meaning: "恶化，变坏", meaning_en: "become progressively worse" },
+  { word: "diminish", pos: "v.", meaning: "减少，削弱", meaning_en: "make or become less" },
+  { word: "disrupt", pos: "v.", meaning: "扰乱，颠覆", meaning_en: "interrupt an event or process" },
+  { word: "elaborate", pos: "v.", meaning: "详述，精心制作", meaning_en: "develop or present in detail" },
+  { word: "empirical", pos: "adj.", meaning: "经验主义的，以实证为依据的", meaning_en: "based on observation or experience" },
+  { word: "exacerbate", pos: "v.", meaning: "使加剧，使恶化", meaning_en: "make a problem or bad situation worse" },
+  { word: "feasible", pos: "adj.", meaning: "可行的，切实可行的", meaning_en: "possible to do easily or conveniently" },
+  { word: "fluctuate", pos: "v.", meaning: "波动，起伏", meaning_en: "rise and fall irregularly in number or amount" },
+  { word: "implement", pos: "v.", meaning: "实施，贯彻执行", meaning_en: "put a decision or plan into effect" },
+  { word: "incentive", pos: "n.", meaning: "激励，动机", meaning_en: "something that motivates or encourages action" },
+  { word: "inevitable", pos: "adj.", meaning: "不可避免的，必然的", meaning_en: "certain to happen; unavoidable" },
+  { word: "mitigate", pos: "v.", meaning: "减轻，缓和", meaning_en: "make less severe, serious, or painful" },
+  { word: "paradigm", pos: "n.", meaning: "范式，典范", meaning_en: "a typical example or pattern of something" },
+  { word: "persistent", pos: "adj.", meaning: "坚持不懈的，持续的", meaning_en: "continuing firmly despite difficulty" },
+  { word: "plausible", pos: "adj.", meaning: "貌似合理的，可信的", meaning_en: "seeming reasonable or probable" },
+  { word: "pragmatic", pos: "adj.", meaning: "务实的，实用主义的", meaning_en: "dealing with things sensibly and realistically" },
+  { word: "prevalent", pos: "adj.", meaning: "普遍的，流行的", meaning_en: "widespread in a particular area or time" },
+  { word: "resilient", pos: "adj.", meaning: "有韧性的，能迅速恢复的", meaning_en: "able to recover quickly from difficulties" },
+  { word: "scrutinize", pos: "v.", meaning: "仔细审查，细查", meaning_en: "examine or inspect closely and thoroughly" },
+  { word: "substantiate", pos: "v.", meaning: "证实，证明", meaning_en: "provide evidence to prove the truth of" },
+  { word: "vulnerable", pos: "adj.", meaning: "脆弱的，易受伤害的", meaning_en: "exposed to the possibility of harm" },
+];
+
+function normRushWord(word: string): string {
+  return word.trim().toLowerCase();
+}
+
+function dedupeRushWords(list: FunPackWord[]): FunPackWord[] {
+  const seen = new Set<string>();
+  const out: FunPackWord[] = [];
+  for (const item of list) {
+    const cleanAlpha = item.word.replace(/[^a-zA-Z]/g, "");
+    if (cleanAlpha.length < 3) continue;
+    const key = normRushWord(item.word);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
 
 function TimedWordRushGame({
   words,
+  deckCards,
   accent,
   topicLabel,
 }: {
   words: FunPackWord[];
+  deckCards: VocabCard[];
   accent: "en-US" | "en-GB";
   topicLabel: string;
 }) {
   const [duration, setDuration] = useState<30 | 60 | 90>(60);
+  const [scope, setScope] = useState<RushScope>("cet6");
+  const [revealOnTimeout, setRevealOnTimeout] = useState<boolean>(false);
+  const [succeededWords, setSucceededWords] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.localStorage.getItem(RUSH_SUCCEEDED_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const [running, setRunning] = useState(false);
   const [finished, setFinished] = useState(false);
   const [timeLeft, setTimeLeft] = useState<number>(60);
@@ -1341,13 +1411,76 @@ function TimedWordRushGame({
     return raw ? Number(raw) || 0 : 0;
   });
 
-  const playable = useMemo(
-    () => words.filter((w) => w.word.replace(/[^a-zA-Z]/g, "").length >= 3),
-    [words]
+  const succeededSet = useMemo(() => new Set(succeededWords), [succeededWords]);
+
+  const deckAsFunWords = useMemo<FunPackWord[]>(
+    () =>
+      deckCards.map((c) => ({
+        word: c.word,
+        pos: c.pos || "",
+        meaning: c.meaning || "",
+        meaning_en: c.meaning_en || "",
+        phonetic: c.phonetic || "",
+      })),
+    [deckCards]
   );
+
+  const cet6Pool = useMemo(() => {
+    const userCet6 = deckCards
+      .filter((c) => (c.deck_id || "").toLowerCase().startsWith("cet6"))
+      .map((c) => ({
+        word: c.word,
+        pos: c.pos || "",
+        meaning: c.meaning || "",
+        meaning_en: c.meaning_en || "",
+        phonetic: c.phonetic || "",
+      }));
+    return dedupeRushWords([...userCet6, ...CET6_BUILTIN_RUSH_WORDS]);
+  }, [deckCards]);
+
+  const scopePool = useMemo(() => {
+    if (scope === "cet6") return cet6Pool;
+    if (scope === "my_flashcards") return dedupeRushWords(deckAsFunWords);
+    if (scope === "interest_pack") return dedupeRushWords(words);
+    return dedupeRushWords([...cet6Pool, ...deckAsFunWords, ...words]);
+  }, [scope, cet6Pool, deckAsFunWords, words]);
+
+  const playable = useMemo(
+    () => scopePool.filter((w) => !succeededSet.has(normRushWord(w.word))),
+    [scopePool, succeededSet]
+  );
+
+  const clearedInScope = scopePool.length - playable.length;
+
+  const scopeLabel =
+    scope === "cet6"
+      ? "CET-6"
+      : scope === "my_flashcards"
+      ? "My FlashCards"
+      : scope === "interest_pack"
+      ? topicLabel
+      : "All Words";
 
   const currentWord = queue.length > 0 ? queue[idx % queue.length] : null;
   const cleanTarget = currentWord ? currentWord.word.replace(/[^a-zA-Z]/g, "").toLowerCase() : "";
+
+  const persistSucceeded = useCallback((nextList: string[]) => {
+    setSucceededWords(nextList);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(RUSH_SUCCEEDED_KEY, JSON.stringify(nextList));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }, []);
+
+  const resetSucceededInScope = useCallback(() => {
+    const inScope = new Set(scopePool.map((w) => normRushWord(w.word)));
+    const remaining = succeededWords.filter((w) => !inScope.has(w));
+    persistSucceeded(remaining);
+    setFeedback({ text: `Reset cleared words for ${scopeLabel}.`, tone: "warn" });
+  }, [scopePool, succeededWords, persistSucceeded, scopeLabel]);
 
   const startRound = useCallback(
     (secs: 30 | 60 | 90 = duration) => {
@@ -1372,16 +1505,18 @@ function TimedWordRushGame({
   );
 
   const advanceWord = useCallback(
-    (nextIdx: number) => {
-      setIdx(nextIdx);
+    (nextIdx: number, nextQueue: FunPackWord[] = queue) => {
+      if (nextQueue.length === 0) {
+        setRunning(false);
+        setFinished(true);
+        return;
+      }
+      setIdx(nextIdx % nextQueue.length);
       setTyped("");
       setRevealedCount(1);
       setFuseLeft(WORD_FUSE_SECS);
-      if (nextIdx > 0 && nextIdx % Math.max(queue.length, 1) === 0 && playable.length > 0) {
-        setQueue(shuffleArray(playable));
-      }
     },
-    [playable, queue.length]
+    [queue]
   );
 
   useEffect(() => {
@@ -1400,10 +1535,12 @@ function TimedWordRushGame({
           setStreak(0);
           setAttempts((a) => a + 1);
           setFeedback({
-            text: `Time's up on "${currentWord?.word ?? ""}"! Next word ->`,
+            text: revealOnTimeout
+              ? `Time's up! Answer: "${currentWord?.word ?? ""}" -> Next word`
+              : "Time's up! Next word ->",
             tone: "bad",
           });
-          setIdx((prev) => prev + 1);
+          setIdx((prev) => (queue.length > 0 ? (prev + 1) % queue.length : 0));
           setTyped("");
           setRevealedCount(1);
           return WORD_FUSE_SECS;
@@ -1412,7 +1549,7 @@ function TimedWordRushGame({
       });
     }, 100);
     return () => window.clearInterval(id);
-  }, [running, currentWord?.word]);
+  }, [running, currentWord?.word, revealOnTimeout, queue.length]);
 
   useEffect(() => {
     if (!finished) return;
@@ -1436,6 +1573,14 @@ function TimedWordRushGame({
       const totalBonusSecs = fastBonus + streakBonus;
       const gainedPts = Math.round((100 + fuseLeft * 10) * mult);
 
+      const solvedKey = normRushWord(currentWord.word);
+      if (!succeededSet.has(solvedKey)) {
+        persistSucceeded([...succeededWords, solvedKey]);
+      }
+
+      const nextQueue = queue.filter((w) => normRushWord(w.word) !== solvedKey);
+      setQueue(nextQueue);
+
       setScore((s) => s + gainedPts);
       setCleared((c) => c + 1);
       setAttempts((a) => a + 1);
@@ -1445,11 +1590,14 @@ function TimedWordRushGame({
         setTimeLeft((t) => Math.min(duration + 30, Number((t + totalBonusSecs).toFixed(1))));
       }
       setFeedback({
-        text: `+${gainedPts} pts (x${mult})${totalBonusSecs > 0 ? ` · +${totalBonusSecs}s bonus!` : ""}`,
+        text:
+          nextQueue.length === 0
+            ? `+${gainedPts} pts · All words in ${scopeLabel} cleared!`
+            : `+${gainedPts} pts (x${mult})${totalBonusSecs > 0 ? ` · +${totalBonusSecs}s bonus!` : ""}`,
         tone: "good",
       });
       speak(currentWord.word, accent);
-      advanceWord(idx + 1);
+      advanceWord(idx, nextQueue);
     }
   };
 
@@ -1464,7 +1612,10 @@ function TimedWordRushGame({
     if (!running || !currentWord) return;
     setStreak(0);
     setAttempts((a) => a + 1);
-    setFeedback({ text: `Skipped "${currentWord.word}"`, tone: "bad" });
+    setFeedback({
+      text: revealOnTimeout ? `Skipped "${currentWord.word}"` : "Skipped! Next word ->",
+      tone: "bad",
+    });
     advanceWord(idx + 1);
   };
 
@@ -1487,10 +1638,10 @@ function TimedWordRushGame({
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Timer className="h-4 w-4 text-rose-600" />
-            Timed Word Rush · {topicLabel}
+            Timed Word Rush · {scopeLabel}
           </h3>
           <p className="text-xs text-slate-500">
-            Beat both the round clock and the 10s per-word fuse. Fast answers add +3s; every 3-streak adds +5s!
+            Beat both the round clock and the 10s per-word fuse. Succeeded words are automatically removed from new rounds.
           </p>
         </div>
 
@@ -1514,11 +1665,70 @@ function TimedWordRushGame({
           ))}
           <button
             type="button"
+            disabled={playable.length === 0}
             onClick={() => startRound(duration)}
-            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <RefreshCw className="h-3.5 w-3.5" /> {running ? "Restart" : "Start Rush"}
           </button>
+        </div>
+      </div>
+
+      {/* Scope, Timeout Reveal Option & Remaining Pool Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold text-slate-600">Scope:</span>
+          {(
+            [
+              { id: "cet6", label: "CET-6" },
+              { id: "my_flashcards", label: "My FlashCards" },
+              { id: "interest_pack", label: "Interest Pack" },
+              { id: "all", label: "All Words" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                setScope(opt.id);
+                setRunning(false);
+                setFinished(false);
+                setFeedback(null);
+              }}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                scope === opt.id
+                  ? "bg-indigo-600 text-white"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={revealOnTimeout}
+              onChange={(e) => setRevealOnTimeout(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            Reveal answer on timeout
+          </label>
+          <span className="text-[11px] font-semibold text-slate-500">
+            Pool: <strong className="text-slate-800">{playable.length}</strong> / {scopePool.length}
+            {clearedInScope > 0 ? ` (${clearedInScope} cleared)` : ""}
+          </span>
+          {clearedInScope > 0 && (
+            <button
+              type="button"
+              onClick={resetSucceededInScope}
+              className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+            >
+              Reset Cleared
+            </button>
+          )}
         </div>
       </div>
 
@@ -1562,20 +1772,40 @@ function TimedWordRushGame({
 
       {!running && !finished && (
         <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
-          <div className="text-sm font-bold text-slate-800">
-            Ready for a {duration}-second Word Timing Challenge?
-          </div>
-          <p className="text-xs text-slate-500">
-            Type each English word from its meaning before the 10-second word fuse burns out.
-          </p>
-          <button
-            type="button"
-            disabled={playable.length === 0}
-            onClick={() => startRound(duration)}
-            className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
-          >
-            <Timer className="h-4 w-4" /> Start {duration}s Timed Rush
-          </button>
+          {playable.length === 0 ? (
+            <>
+              <div className="text-sm font-bold text-emerald-800">
+                {scopePool.length > 0
+                  ? `You cleared all ${scopePool.length} words in ${scopeLabel}!`
+                  : `No playable words in ${scopeLabel} yet.`}
+              </div>
+              {clearedInScope > 0 && (
+                <button
+                  type="button"
+                  onClick={resetSucceededInScope}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-indigo-700"
+                >
+                  <RefreshCw className="h-4 w-4" /> Reset Cleared Words ({clearedInScope})
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="text-sm font-bold text-slate-800">
+                Ready for a {duration}-second Word Timing Challenge ({scopeLabel})?
+              </div>
+              <p className="text-xs text-slate-500">
+                {playable.length} words remaining in this scope. Type each English word before the 10-second fuse burns out.
+              </p>
+              <button
+                type="button"
+                onClick={() => startRound(duration)}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700"
+              >
+                <Timer className="h-4 w-4" /> Start {duration}s Timed Rush
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1667,13 +1897,25 @@ function TimedWordRushGame({
             <span>Pace: {wpm} words/min</span>
             <span>Best Streak: {bestStreak}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => startRound(duration)}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Play Again ({duration}s)
-          </button>
+          <div className="flex flex-wrap justify-center gap-2">
+            {playable.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => startRound(duration)}
+                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> New Game ({playable.length} left)
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={resetSucceededInScope}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> All Cleared! Reset Pool
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

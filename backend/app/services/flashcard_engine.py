@@ -470,6 +470,16 @@ def list_flashcards(
             (user_id,),
         ).fetchall()
     cards = [serialize_card(r, now=now) for r in rows]
+    seen_words: set[str] = set()
+    deduped: List[Dict[str, Any]] = []
+    for c in cards:
+        key = str(c.get("word", "")).strip().lower()
+        if key and key in seen_words:
+            continue
+        if key:
+            seen_words.add(key)
+        deduped.append(c)
+    cards = deduped
     if filter_mode == "due":
         cards = [c for c in cards if c["is_due"]]
     elif filter_mode == "new":
@@ -526,10 +536,38 @@ def create_flashcard(
 ) -> Dict[str, Any]:
     clean_word = word.strip()
     existing = conn.execute(
-        "SELECT * FROM vocab_cards WHERE user_id = ? AND LOWER(word) = LOWER(?) AND deck_id = ?",
-        (user_id, clean_word, deck_id or "context"),
+        "SELECT * FROM vocab_cards WHERE user_id = ? AND LOWER(TRIM(word)) = LOWER(?)",
+        (user_id, clean_word),
     ).fetchone()
     if existing:
+        # Enrich missing metadata on existing card instead of creating a duplicate
+        updates: Dict[str, Any] = {}
+        if meaning.strip() and (not existing["meaning"] or existing["meaning"] == "Saved from CET-6 context"):
+            updates["meaning"] = meaning.strip()
+        if meaning_en.strip() and not existing["meaning_en"]:
+            updates["meaning_en"] = meaning_en.strip()
+        if phonetic.strip() and not existing["phonetic"]:
+            updates["phonetic"] = phonetic.strip()
+        if pos.strip() and not existing["pos"]:
+            updates["pos"] = pos.strip()
+        if source_sentence.strip() and not existing["source_sentence"]:
+            updates["source_sentence"] = source_sentence.strip()
+        if collocations.strip() and not existing["collocations"]:
+            updates["collocations"] = collocations.strip()
+        if roots_affixes.strip() and not existing["roots_affixes"]:
+            updates["roots_affixes"] = roots_affixes.strip()
+        if confusable_words.strip() and not existing["confusable_words"]:
+            updates["confusable_words"] = confusable_words.strip()
+        if mnemonic.strip() and not existing["mnemonic"]:
+            updates["mnemonic"] = mnemonic.strip()
+        if updates:
+            set_sql = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE vocab_cards SET {set_sql} WHERE id = ?",
+                (*updates.values(), existing["id"]),
+            )
+            conn.commit()
+            existing = conn.execute("SELECT * FROM vocab_cards WHERE id = ?", (existing["id"],)).fetchone()
         return serialize_card(existing)
 
     card_id = f"vc-{uuid.uuid4().hex[:8]}"
@@ -573,9 +611,9 @@ def create_flashcard(
 
 def seed_cet6_wordbook(conn: sqlite3.Connection, user_id: str) -> Dict[str, Any]:
     existing_words = {
-        str(r["word"]).lower()
+        str(r["word"]).strip().lower()
         for r in conn.execute(
-            "SELECT word FROM vocab_cards WHERE user_id = ? AND deck_id = 'cet6_core'",
+            "SELECT word FROM vocab_cards WHERE user_id = ?",
             (user_id,),
         ).fetchall()
     }

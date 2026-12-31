@@ -18,7 +18,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { FlashcardDeck, FlashcardStats, VocabCard } from "@/lib/types";
+import type { FlashcardDeck, FlashcardStats, VocabCard, WordbookCatalogItem } from "@/lib/types";
 import { FunPlayPanel } from "@/components/vocab/FunPlayPanel";
 
 type StudyMode = "flip" | "cloze" | "dictation" | "quiz";
@@ -53,6 +53,7 @@ function maskWordInSentence(sentence: string, word: string): string {
 
 export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
+  const [wordbooks, setWordbooks] = useState<WordbookCatalogItem[]>([]);
   const [stats, setStats] = useState<FlashcardStats | null>(null);
   const [cards, setCards] = useState<VocabCard[]>([]);
   const [allCards, setAllCards] = useState<VocabCard[]>([]);
@@ -83,16 +84,18 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
 
   const loadAll = useCallback(async () => {
     try {
-      const [decksRes, statsRes, filteredRes, allRes] = await Promise.all([
+      const [decksRes, statsRes, filteredRes, allRes, wbRes] = await Promise.all([
         api.flashcardsDecks(),
         api.flashcardsStats(),
         api.flashcardsList(selectedDeck, filterMode),
         api.flashcardsList("all", "all"),
+        api.flashcardsWordbooks(),
       ]);
       setDecks(decksRes.decks || []);
       setStats(statsRes);
       setCards(filteredRes.cards || []);
       setAllCards(allRes.cards || []);
+      setWordbooks(wbRes.wordbooks || []);
     } catch {
       // ignore transient load error
     }
@@ -137,7 +140,10 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
         setTypedAnswer("");
         setCheckResult("idle");
         setQuizChoice("");
-        if (cardIdx + 1 < cards.length) {
+        if (filterMode === "due" || filterMode === "new") {
+          // Rated card leaves the due/new queue; stay at same index (or wrap if at end)
+          setCardIdx((i) => (i >= Math.max(0, cards.length - 2) ? 0 : i));
+        } else if (cardIdx + 1 < cards.length) {
           setCardIdx((i) => i + 1);
         } else {
           setCardIdx(0);
@@ -148,7 +154,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
         setBusy(false);
       }
     },
-    [activeCard, busy, cardIdx, cards.length, loadAll, onRefreshParent]
+    [activeCard, busy, cardIdx, cards.length, filterMode, loadAll, onRefreshParent]
   );
 
   // Keyboard shortcuts for Smart Flip mode: Space to reveal, 1-4 to rate
@@ -173,6 +179,59 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [viewTab, studyMode, activeCard, revealed, handleRate]);
+
+  const handleLoadWordbook = async (bookId: string, batchSize: number) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.flashcardsLoadWordbook(bookId, batchSize);
+      setWordbooks(res.wordbooks || []);
+      setNotice(
+        res.added > 0
+          ? `Loaded ${res.added} new words from "${res.book_name}" (${res.remaining} remaining).`
+          : `All words from "${res.book_name}" are already in your FlashCard decks.`
+      );
+      await loadAll();
+      onRefreshParent();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Failed to load wordbook.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportFile = async (file: File | null) => {
+    if (!file) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(new Error("Could not read file."));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.flashcardsImportFile({
+        filename: file.name,
+        content_base64: base64,
+        deck_id: "custom",
+      });
+      setWordbooks(res.wordbooks || []);
+      setNotice(
+        `Imported ${res.imported} new words from ${file.name} (${res.format.toUpperCase()}, ${res.encoding}; skipped ${res.skipped_duplicates} duplicates).`
+      );
+      await loadAll();
+      onRefreshParent();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "File import failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSeedCet6 = async () => {
     setBusy(true);
@@ -836,8 +895,98 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
         </div>
       )}
 
-      {/* ADD / CSV IMPORT VIEW */}
+      {/* ADD / WORDBOOK LIBRARY / UNIVERSAL IMPORT VIEW */}
       {viewTab === "manage" && (
+        <div className="space-y-4">
+          {/* 1. Known Wordbook Library */}
+          <div className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                  <BookOpen className="h-4 w-4 text-indigo-600" /> Wordbook Library (Curated &amp; Classic Open Wordlists)
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Load well-known exam &amp; academic wordbooks in 50-word batches or all at once — duplicates are skipped automatically.
+                </p>
+              </div>
+            </div>
+            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {wordbooks.map((wb) => (
+                <div
+                  key={wb.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-extrabold text-slate-900">{wb.name}</div>
+                      <span className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                        {wb.loaded_count}/{wb.total_words}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-semibold text-indigo-700">{wb.source}</div>
+                    <p className="text-[11px] text-slate-600">{wb.description}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {wb.remaining_count > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleLoadWordbook(wb.id, 50)}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          Load {Math.min(50, wb.remaining_count)}
+                        </button>
+                        {wb.remaining_count > 50 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleLoadWordbook(wb.id, 0)}
+                            className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            Load All ({wb.remaining_count})
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Fully Loaded
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. Universal File Import (Anki .apkg, TSV/TXT, CSV, JSON, UTF-8 / GBK / ANSI) */}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                  <Upload className="h-4 w-4 text-emerald-600" /> Import File (Anki `.apkg` · Quizlet / Eudic `.txt / .tsv` · `.csv` · `.json`)
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Supports Anki deck packages (<code>.apkg</code>), tab/comma/semicolon lists, JSON, and both <strong>UTF-8</strong> &amp; Chinese Windows <strong>GBK / ANSI</strong> encodings.
+                </p>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700">
+                <Upload className="h-3.5 w-3.5" /> Choose File
+                <input
+                  type="file"
+                  accept=".apkg,.csv,.tsv,.txt,.json"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    void handleImportFile(f);
+                    e.currentTarget.value = "";
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
         <div className="grid gap-4 lg:grid-cols-2">
           <form onSubmit={handleCreateCard} className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
@@ -936,6 +1085,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
               Import CSV into Custom Deck
             </button>
           </div>
+        </div>
         </div>
       )}
     </div>

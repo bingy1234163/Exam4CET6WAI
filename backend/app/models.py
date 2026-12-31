@@ -397,3 +397,13 @@ class SocietyPostCreateRequest(BaseModel):
     body: str = Field(min_length=2, max_length=1200)
 
 
+class WordbookLoadRequest(BaseModel):
+    batch_size: int = Field(default=50, ge=0, le=2000)
+
+
+class FlashcardFileImportRequest(BaseModel):
+    filename: str = Field(default="import.txt", max_length=200)
+    content_base64: str = Field(min_length=1)
+    deck_id: str = Field(default="custom", max_length=60)
+
+

@@ -280,6 +280,17 @@ export interface FlashcardDeck {
   mastered: number;
 }
 
+export interface WordbookCatalogItem {
+  id: string;
+  deck_id: string;
+  name: string;
+  source: string;
+  description: string;
+  total_words: number;
+  loaded_count: number;
+  remaining_count: number;
+}
+
 export interface FlashcardStats {
   total: number;
   due_today: number;

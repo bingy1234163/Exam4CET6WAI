@@ -254,6 +254,18 @@ def _claim_guest_workspace(conn: sqlite3.Connection, guest_user_id: str, target_
     if not guest or not guest["is_guest"]:
         return False
 
+    # Avoid duplicating vocab_cards (e.g. demo-seeded words) when merging guest into account
+    conn.execute(
+        """
+        DELETE FROM vocab_cards
+        WHERE user_id = ?
+          AND LOWER(TRIM(word)) IN (
+              SELECT LOWER(TRIM(word)) FROM vocab_cards WHERE user_id = ?
+          )
+        """,
+        (guest_user_id, target_user_id),
+    )
+
     for table in ("attempts", "mistakes", "vocab_cards", "chat_messages", "saved_answers"):
         conn.execute(f"UPDATE {table} SET user_id = ? WHERE user_id = ?", (target_user_id, guest_user_id))
 

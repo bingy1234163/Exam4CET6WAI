@@ -317,6 +317,40 @@ export const api = {
       "/api/flashcards/import-csv",
       { method: "POST", body: JSON.stringify({ csv_text, deck_id }) }
     ),
+  flashcardsWordbooks: () =>
+    request<{ wordbooks: import("./types").WordbookCatalogItem[] }>("/api/flashcards/wordbooks"),
+  flashcardsLoadWordbook: (bookId: string, batch_size = 50) =>
+    request<{
+      book_id: string;
+      book_name: string;
+      deck_id: string;
+      added: number;
+      remaining: number;
+      total_words: number;
+      decks: import("./types").FlashcardDeck[];
+      wordbooks: import("./types").WordbookCatalogItem[];
+    }>(`/api/flashcards/wordbooks/${encodeURIComponent(bookId)}/load`, {
+      method: "POST",
+      body: JSON.stringify({ batch_size }),
+    }),
+  flashcardsImportFile: (body: {
+    filename: string;
+    content_base64: string;
+    deck_id?: string;
+  }) =>
+    request<{
+      imported: number;
+      skipped_duplicates: number;
+      total_parsed: number;
+      format: string;
+      encoding: string;
+      deck_id: string;
+      decks: import("./types").FlashcardDeck[];
+      wordbooks: import("./types").WordbookCatalogItem[];
+    }>("/api/flashcards/import-file", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   flashcardsStats: () => request<import("./types").FlashcardStats>("/api/flashcards/stats"),
   flashcardsFunPack: (topic: string, count = 8) =>
     request<import("./types").FunPackResponse>("/api/flashcards/fun-pack", {
