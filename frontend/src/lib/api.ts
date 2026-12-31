@@ -140,6 +140,7 @@ export const api = {
     focus_section?: "full" | "listening" | "reading" | "writing" | "translation";
     difficulty?: "foundation" | "standard" | "challenging";
     mode?: "auto" | "llm" | "offline";
+    wordbook_id?: string;
   }) =>
     request<{
       exam: {
@@ -319,6 +320,17 @@ export const api = {
     ),
   flashcardsWordbooks: () =>
     request<{ wordbooks: import("./types").WordbookCatalogItem[] }>("/api/flashcards/wordbooks"),
+  flashcardsWordbookWords: (bookId: string, limit = 0) =>
+    request<{
+      book_id: string;
+      deck_id: string;
+      name: string;
+      source: string;
+      total_words: number;
+      words: import("./types").FunPackWord[];
+    }>(
+      `/api/flashcards/wordbooks/${encodeURIComponent(bookId)}/words${limit > 0 ? `?limit=${limit}` : ""}`
+    ),
   flashcardsLoadWordbook: (bookId: string, batch_size = 50) =>
     request<{
       book_id: string;
@@ -737,6 +749,7 @@ export const api = {
     topic: string;
     display_name: string;
     include_bot?: boolean;
+    wordbook_id?: string;
   }) =>
     request<import("./types").MpRoomState>("/api/multiplayer/rooms", {
       method: "POST",
@@ -765,7 +778,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  mpCreateChallenge: (body: { mode: "word_battle" | "mcq_duel"; topic: string; display_name: string }) =>
+  mpCreateChallenge: (body: {
+    mode: "word_battle" | "mcq_duel";
+    topic: string;
+    display_name: string;
+    wordbook_id?: string;
+  }) =>
     request<import("./types").MpChallengeState>("/api/multiplayer/challenges", {
       method: "POST",
       body: JSON.stringify(body),

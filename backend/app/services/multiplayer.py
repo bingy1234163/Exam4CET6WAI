@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from .fun_vocab_pack import generate_fun_word_pack
 from .scoring import get_scoring_overview
+from .wordbooks import get_wordbook_by_id, get_wordbook_words
 
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -21,9 +22,20 @@ def _gen_code(length: int = 6) -> str:
     return "".join(random.choices(CODE_CHARS, k=length))
 
 
-def _build_word_battle_questions(topic: str, count: int = 8) -> List[Dict[str, Any]]:
-    pack = generate_fun_word_pack(topic or "AI & Tech", count=max(6, min(10, count)))
-    words = pack.get("words") or []
+def _build_word_battle_questions(
+    topic: str,
+    count: int = 8,
+    wordbook_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    words: List[Dict[str, Any]] = []
+    if wordbook_id and get_wordbook_by_id(wordbook_id):
+        wb_data = get_wordbook_words(wordbook_id)
+        pool = list(wb_data.get("words") or [])
+        random.shuffle(pool)
+        words = pool[: max(12, count + 4)]
+    if len(words) < 4:
+        pack = generate_fun_word_pack(topic or "AI & Tech", count=max(6, min(10, count)))
+        words = pack.get("words") or []
     questions: List[Dict[str, Any]] = []
     for idx, w in enumerate(words[:count]):
         correct_word = str(w.get("word") or "").strip()
@@ -240,13 +252,20 @@ def create_room(
     mode: str = "word_battle",
     topic: str = "AI & Tech",
     include_bot: bool = True,
+    wordbook_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     clean_mode = "mcq_duel" if mode == "mcq_duel" else "word_battle"
-    clean_topic = (topic or ("Reading C Speed Duel" if clean_mode == "mcq_duel" else "AI & Tech")).strip()[:100]
+    wb = get_wordbook_by_id(wordbook_id) if wordbook_id else None
+    default_topic = (
+        "Reading C Speed Duel"
+        if clean_mode == "mcq_duel"
+        else (wb["name"] if wb else "AI & Tech")
+    )
+    clean_topic = (wb["name"] if (wb and clean_mode == "word_battle") else (topic or default_topic)).strip()[:100]
     questions = (
         _build_mcq_duel_questions(conn, section_hint=clean_topic, count=5)
         if clean_mode == "mcq_duel"
-        else _build_word_battle_questions(clean_topic, count=8)
+        else _build_word_battle_questions(clean_topic, count=8, wordbook_id=wordbook_id)
     )
 
     code = _gen_code(6)
@@ -418,13 +437,15 @@ def create_async_challenge(
     display_name: str,
     mode: str = "word_battle",
     topic: str = "AI & Tech",
+    wordbook_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     clean_mode = "mcq_duel" if mode == "mcq_duel" else "word_battle"
-    clean_topic = (topic or "AI & Tech").strip()[:100]
+    wb = get_wordbook_by_id(wordbook_id) if wordbook_id else None
+    clean_topic = (wb["name"] if (wb and clean_mode == "word_battle") else (topic or "AI & Tech")).strip()[:100]
     questions = (
         _build_mcq_duel_questions(conn, section_hint=clean_topic, count=5)
         if clean_mode == "mcq_duel"
-        else _build_word_battle_questions(clean_topic, count=8)
+        else _build_word_battle_questions(clean_topic, count=8, wordbook_id=wordbook_id)
     )
     code = _gen_code(6)
     while conn.execute("SELECT 1 FROM mp_challenges WHERE code = ?", (code,)).fetchone():

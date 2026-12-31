@@ -20,10 +20,24 @@ import type {
   MpLeaderboardResponse,
   MpOpenRoom,
   MpRoomState,
+  WordbookCatalogItem,
 } from "@/lib/types";
 
 interface Props {
   defaultDisplayName?: string;
+  defaultWordbook?: string;
+  defaultShowChinese?: boolean;
+  wordbooks?: WordbookCatalogItem[];
+}
+
+function formatArenaText(text: string, showChinese: boolean): string {
+  if (showChinese || !text) return text;
+  const cleaned = text
+    .replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/:\s*([.—-]|$)/g, "$1")
+    .trim();
+  return cleaned || "Choose the matching English word";
 }
 
 type ArenaTab = "word_battle" | "mcq_duel" | "challenge" | "leaderboard";
@@ -37,14 +51,35 @@ const WORD_TOPICS = [
   "Campus & Career",
 ];
 
-export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) {
+export function MultiplayerArenaPanel({
+  defaultDisplayName = "Player",
+  defaultWordbook = "cet6_core",
+  defaultShowChinese = true,
+  wordbooks = [],
+}: Props) {
   const [tab, setTab] = useState<ArenaTab>("word_battle");
   const [displayName, setDisplayName] = useState(defaultDisplayName || "Player");
+  const [showChinese, setShowChinese] = useState<boolean>(defaultShowChinese);
+  const [showChineseOverridden, setShowChineseOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!showChineseOverridden) {
+      setShowChinese(defaultShowChinese);
+    }
+  }, [defaultShowChinese, showChineseOverridden]);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Room Battle / MCQ Duel state
+  const [wordbookId, setWordbookId] = useState<string>(defaultWordbook || "cet6_core");
+  const [wordbookOverridden, setWordbookOverridden] = useState(false);
   const [topic, setTopic] = useState("AI & Tech");
+
+  useEffect(() => {
+    if (!wordbookOverridden && defaultWordbook) {
+      setWordbookId(defaultWordbook);
+    }
+  }, [defaultWordbook, wordbookOverridden]);
   const [duelSection, setDuelSection] = useState<"Reading C Speed Duel" | "Listening Speed Duel">(
     "Reading C Speed Duel"
   );
@@ -152,6 +187,7 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
         topic: mode === "mcq_duel" ? duelSection : topic,
         display_name: displayName.trim() || "Player",
         include_bot: includeBot,
+        wordbook_id: mode === "word_battle" && wordbookId ? wordbookId : undefined,
       });
       setRoom(created);
       setCurrentQIdx(0);
@@ -224,6 +260,7 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
         mode,
         topic: mode === "mcq_duel" ? duelSection : topic,
         display_name: displayName.trim() || "Challenger",
+        wordbook_id: mode === "word_battle" && wordbookId ? wordbookId : undefined,
       });
       setChallenge(c);
       setChallengeAnswers({});
@@ -297,6 +334,31 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
 
   const activeQuestion = room && room.questions[currentQIdx] ? room.questions[currentQIdx] : null;
   const iFinished = room ? Object.keys(room.my_answers || {}).length >= room.total_questions : false;
+
+  useEffect(() => {
+    if (!room || room.status === "waiting" || iFinished || !activeQuestion) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const keys = Object.keys(activeQuestion.options);
+      if (/^[1-4]$/.test(e.key)) {
+        const letter = keys[Number(e.key) - 1];
+        if (letter) {
+          e.preventDefault();
+          void handleRoomAnswer(letter);
+        }
+      } else if (/^[a-dA-D]$/.test(e.key)) {
+        const upper = e.key.toUpperCase();
+        if (activeQuestion.options[upper]) {
+          e.preventDefault();
+          void handleRoomAnswer(upper);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [room, iFinished, activeQuestion]);
 
   return (
     <div className="space-y-5">
@@ -381,24 +443,65 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
                 {tab === "word_battle" ? (
                   <div className="space-y-2">
                     <label className="block text-[11px] font-bold text-slate-600">
-                      Word Topic / Interest Area
+                      Wordbook Scope {wordbookOverridden ? "(Local Override)" : "(From Setup)"}
                     </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {WORD_TOPICS.map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => setTopic(t)}
-                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                            topic === t
-                              ? "bg-indigo-600 text-white"
-                              : "border border-slate-200 bg-white text-slate-700"
-                          }`}
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
+                    <select
+                      value={wordbookId}
+                      onChange={(e) => {
+                        setWordbookId(e.target.value);
+                        setWordbookOverridden(true);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      <option value="">Use Interest Area Topic Below</option>
+                      {wordbooks.length > 0 ? (
+                        wordbooks.map((wb) => (
+                          <option key={wb.id} value={wb.id}>
+                            {wb.name} ({wb.total_words} words)
+                          </option>
+                        ))
+                      ) : (
+                        <option value="cet6_core">CET-6 Official Syllabus Core (50 words)</option>
+                      )}
+                    </select>
+                    {!wordbookId && (
+                      <>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Word Topic / Interest Area
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {WORD_TOPICS.map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => setTopic(t)}
+                              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                                topic === t
+                                  ? "bg-indigo-600 text-white"
+                                  : "border border-slate-200 bg-white text-slate-700"
+                              }`}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                    <label
+                      title={showChineseOverridden ? "Local override" : "Inherited from Setup"}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={showChinese}
+                        onChange={(e) => {
+                          setShowChinese(e.target.checked);
+                          setShowChineseOverridden(true);
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                      />
+                      Show Chinese clues in battle
+                    </label>
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -561,12 +664,13 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
                   <div className="space-y-4">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-500">
                       <span>
-                        Question {currentQIdx + 1} / {room.total_questions}
+                        Question {currentQIdx + 1} / {room.total_questions}{" "}
+                        <span className="font-normal text-slate-400">(Keys 1–4 or A–D)</span>
                       </span>
                       {activeQuestion.sub_hint && <span>{activeQuestion.sub_hint}</span>}
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-bold text-slate-900">
-                      {activeQuestion.prompt}
+                      {formatArenaText(activeQuestion.prompt, showChinese)}
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       {Object.entries(activeQuestion.options).map(([letter, text]) => (
@@ -594,7 +698,7 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
                         {lastAnswerFeedback.is_correct
                           ? `Correct! +${lastAnswerFeedback.points_earned} pts — `
                           : "Missed! "}
-                        {lastAnswerFeedback.explanation}
+                        {formatArenaText(lastAnswerFeedback.explanation, showChinese)}
                       </div>
                     )}
                   </div>
@@ -619,12 +723,12 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
                             className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs"
                           >
                             <div className="font-bold text-slate-800">
-                              Q{q.index + 1}. {q.prompt}
+                              Q{q.index + 1}. {formatArenaText(q.prompt, showChinese)}
                             </div>
                             <div className="mt-1 text-[11px] text-slate-600">
                               Your choice: <strong>{mine?.choice || "-"}</strong> · Answer:{" "}
                               <strong className="text-emerald-700">{q.answer}</strong>
-                              {q.explanation ? ` — ${q.explanation}` : ""}
+                              {q.explanation ? ` — ${formatArenaText(q.explanation, showChinese)}` : ""}
                             </div>
                           </div>
                         );
@@ -749,7 +853,7 @@ export function MultiplayerArenaPanel({ defaultDisplayName = "Player" }: Props) 
                   {challenge.questions.map((q) => (
                     <div key={q.index} className="rounded-xl border border-slate-200 p-3.5 space-y-2 text-xs">
                       <div className="font-bold text-slate-900">
-                        {q.index + 1}. {q.prompt}
+                        {q.index + 1}. {formatArenaText(q.prompt, showChinese)}
                       </div>
                       <div className="grid gap-1.5 sm:grid-cols-2">
                         {Object.entries(q.options).map(([letter, text]) => {

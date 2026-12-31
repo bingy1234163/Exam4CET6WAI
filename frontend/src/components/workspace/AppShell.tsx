@@ -41,6 +41,7 @@ import type {
   StudyPlan,
   UserProfile,
   VocabCard,
+  WordbookCatalogItem,
 } from "@/lib/types";
 import { AnalyticsPanel } from "@/components/analytics/AnalyticsPanel";
 import { ScoringPanel } from "@/components/analytics/ScoringPanel";
@@ -492,6 +493,16 @@ export function AppShell() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [exam, setExam] = useState<{ id: string; title: string; quality_score: number; payload: any } | null>(null);
   const [examList, setExamList] = useState<ExamCatalogItem[]>([]);
+  const [wordbooks, setWordbooks] = useState<WordbookCatalogItem[]>([]);
+  const [defaultWordbook, setDefaultWordbook] = useState<string>(() => {
+    if (typeof window === "undefined") return "cet6_core";
+    return window.localStorage.getItem("exam4cet6wai_default_wordbook") || "cet6_core";
+  });
+  const [showChinese, setShowChinese] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    const raw = window.localStorage.getItem("exam4cet6wai_show_chinese");
+    return raw === null ? true : raw === "true";
+  });
   const [error, setError] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -505,7 +516,7 @@ export function AppShell() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [meRes, p, r, pl, an, mk, vc, exList] = await Promise.all([
+      const [meRes, p, r, pl, an, mk, vc, exList, wbRes] = await Promise.all([
         api.getAuthMe().catch(() => ({ user: null })),
         api.getProfile(),
         api.getPdcaRoi(),
@@ -514,9 +525,23 @@ export function AppShell() {
         api.listMistakes(),
         api.listVocab(),
         api.listExams(),
+        api.flashcardsWordbooks().catch(() => ({ wordbooks: [] })),
       ]);
       setAuthUser(meRes.user);
       setProfile(p);
+      if (p.default_wordbook) {
+        setDefaultWordbook(p.default_wordbook);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem("exam4cet6wai_default_wordbook", p.default_wordbook);
+        }
+      }
+      if (typeof p.show_chinese === "boolean") {
+        setShowChinese(p.show_chinese);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem("exam4cet6wai_show_chinese", String(p.show_chinese));
+        }
+      }
+      setWordbooks(wbRes.wordbooks || []);
       setRoi(r);
       setPlan(pl);
       setAnalytics(an);
@@ -705,6 +730,8 @@ export function AppShell() {
 
       {activeTab === "vocab" && (
         <FlashcardStudio
+          defaultWordbook={defaultWordbook}
+          defaultShowChinese={showChinese}
           onRefreshParent={() => void loadAll()}
           onAskChat={(prompt, extra) => triggerChat(prompt, extra)}
         />
@@ -714,6 +741,8 @@ export function AppShell() {
         <CustomExamPanel
           exams={examList}
           selectedExamId={exam?.id || ""}
+          defaultWordbook={defaultWordbook}
+          wordbooks={wordbooks}
           onSelectAndLaunch={async (examId, targetTab) => {
             const full = await api.getExam(examId);
             setExam(full);
@@ -734,6 +763,9 @@ export function AppShell() {
       {activeTab === "arena" && (
         <MultiplayerArenaPanel
           defaultDisplayName={authUser?.name || profile?.name || "Player"}
+          defaultWordbook={defaultWordbook}
+          defaultShowChinese={showChinese}
+          wordbooks={wordbooks}
         />
       )}
 
@@ -1253,6 +1285,33 @@ export function AppShell() {
           maxFontPx={MAX_FONT_PX}
           onChangeDeviceFont={setDeviceFontPx}
           onResetFonts={() => setDeviceFonts(DEFAULT_DEVICE_FONTS)}
+          defaultWordbook={defaultWordbook}
+          wordbooks={wordbooks}
+          onChangeDefaultWordbook={async (bookId) => {
+            setDefaultWordbook(bookId);
+            if (typeof window !== "undefined") {
+              window.localStorage.setItem("exam4cet6wai_default_wordbook", bookId);
+            }
+            try {
+              const updated = await api.updateProfile({ default_wordbook: bookId });
+              setProfile(updated);
+            } catch {
+              // ignore transient error
+            }
+          }}
+          showChinese={showChinese}
+          onChangeShowChinese={async (show) => {
+            setShowChinese(show);
+            if (typeof window !== "undefined") {
+              window.localStorage.setItem("exam4cet6wai_show_chinese", String(show));
+            }
+            try {
+              const updated = await api.updateProfile({ show_chinese: show });
+              setProfile(updated);
+            } catch {
+              // ignore transient error
+            }
+          }}
           onOpenAccount={() => setAccountModalOpen(true)}
           onOpenReport={() => setReportModalOpen(true)}
         />

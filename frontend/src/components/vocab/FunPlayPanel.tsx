@@ -20,14 +20,32 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { FunPackWord, VocabCard } from "@/lib/types";
+import type { FunPackWord, VocabCard, WordbookCatalogItem } from "@/lib/types";
 
 type GameType = "timed_rush" | "crossword" | "match" | "blitz" | "scramble" | "story";
 
 interface Props {
   deckCards: VocabCard[];
   accent: "en-US" | "en-GB";
+  defaultWordbook?: string;
+  defaultShowChinese?: boolean;
+  wordbooks?: WordbookCatalogItem[];
   onCardSaved: () => void;
+}
+
+function getGameMeaning(
+  item: { word?: string; meaning?: string; meaning_en?: string; pos?: string },
+  showChinese: boolean
+): string {
+  if (showChinese) {
+    return item.meaning || item.meaning_en || item.word || "";
+  }
+  if (item.meaning_en && item.meaning_en.trim()) {
+    return item.meaning_en.trim();
+  }
+  const stripped = (item.meaning || "").replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "").trim();
+  if (stripped.length >= 3) return stripped;
+  return item.pos ? `(${item.pos}) Use audio or letter clue` : "Use audio or letter clue";
 }
 
 const DEFAULT_PRESETS = [
@@ -83,11 +101,11 @@ interface CrosswordGrid {
   entries: CrosswordEntry[];
 }
 
-function buildCrossword(sourceWords: FunPackWord[]): CrosswordGrid {
+function buildCrossword(sourceWords: FunPackWord[], showChinese: boolean): CrosswordGrid {
   const candidates = sourceWords
     .map((w) => ({
       clean: w.word.replace(/[^a-zA-Z]/g, "").toUpperCase(),
-      meaning: w.meaning || w.meaning_en || w.word,
+      meaning: getGameMeaning(w, showChinese),
       pos: w.pos,
     }))
     .filter((w) => w.clean.length >= 4 && w.clean.length <= 12)
@@ -245,8 +263,27 @@ function buildCrossword(sourceWords: FunPackWord[]): CrosswordGrid {
 
 /* ---------------- Main Component ---------------- */
 
-export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
-  const [sourceMode, setSourceMode] = useState<"topic" | "deck">("topic");
+export function FunPlayPanel({
+  deckCards,
+  accent,
+  defaultWordbook = "cet6_core",
+  defaultShowChinese = true,
+  wordbooks = [],
+  onCardSaved,
+}: Props) {
+  const [sourceMode, setSourceMode] = useState<"wordbook" | "topic" | "deck">("wordbook");
+  const [showChinese, setShowChinese] = useState<boolean>(defaultShowChinese);
+  const [showChineseOverridden, setShowChineseOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!showChineseOverridden) {
+      setShowChinese(defaultShowChinese);
+    }
+  }, [defaultShowChinese, showChineseOverridden]);
+  const [selectedWordbookId, setSelectedWordbookId] = useState<string>(defaultWordbook || "cet6_core");
+  const [wbOverridden, setWbOverridden] = useState(false);
+  const [wordbookWords, setWordbookWords] = useState<FunPackWord[]>([]);
+  const [wordbookName, setWordbookName] = useState<string>("CET-6 Official Syllabus Core");
   const [topicInput, setTopicInput] = useState("AI & Tech");
   const [activeTopic, setActiveTopic] = useState("AI & Tech");
   const [packWords, setPackWords] = useState<FunPackWord[]>([]);
@@ -255,6 +292,28 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
   const [loadingPack, setLoadingPack] = useState(false);
   const [savedWords, setSavedWords] = useState<Record<string, boolean>>({});
   const [game, setGame] = useState<GameType>("crossword");
+
+  useEffect(() => {
+    if (!wbOverridden && defaultWordbook) {
+      setSelectedWordbookId(defaultWordbook);
+    }
+  }, [defaultWordbook, wbOverridden]);
+
+  const loadWordbookWords = useCallback(async (bookId: string) => {
+    try {
+      const res = await api.flashcardsWordbookWords(bookId);
+      setWordbookName(res.name || bookId);
+      setWordbookWords(res.words || []);
+    } catch {
+      setWordbookWords([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedWordbookId) {
+      void loadWordbookWords(selectedWordbookId);
+    }
+  }, [selectedWordbookId, loadWordbookWords]);
 
   const loadTopicPack = useCallback(async (topic: string) => {
     setLoadingPack(true);
@@ -277,18 +336,23 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
   }, [loadTopicPack]);
 
   const activeWords: FunPackWord[] = useMemo(() => {
-    if (sourceMode === "deck" && deckCards.length >= 4) {
-      return deckCards.slice(0, 12).map((c) => ({
-        word: c.word,
-        phonetic: c.phonetic,
-        pos: c.pos,
-        meaning: c.meaning,
-        meaning_en: c.meaning_en,
-        sentence: c.source_sentence,
-      }));
+    if (sourceMode === "wordbook" && wordbookWords.length >= 4) {
+      return dedupeRushWords(wordbookWords);
     }
-    return packWords;
-  }, [sourceMode, deckCards, packWords]);
+    if (sourceMode === "deck" && deckCards.length >= 4) {
+      return dedupeRushWords(
+        deckCards.map((c) => ({
+          word: c.word,
+          phonetic: c.phonetic,
+          pos: c.pos,
+          meaning: c.meaning,
+          meaning_en: c.meaning_en,
+          sentence: c.source_sentence,
+        }))
+      );
+    }
+    return dedupeRushWords(packWords);
+  }, [sourceMode, wordbookWords, deckCards, packWords]);
 
   const handleSaveWord = async (w: FunPackWord) => {
     if (savedWords[w.word]) return;
@@ -311,12 +375,63 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
 
   /* ===== 1. CROSSWORD STATE ===== */
   const [cwSeed, setCwSeed] = useState(0);
+  const [cwUsedKeys, setCwUsedKeys] = useState<string[]>([]);
   const crossword = useMemo(() => {
-    const pool = cwSeed === 0 ? activeWords : shuffleArray(activeWords);
-    return buildCrossword(pool);
-  }, [activeWords, cwSeed]);
+    const used = new Set(cwUsedKeys);
+    const fresh = activeWords.filter((w) => !used.has(normRushWord(w.word)));
+    const source = fresh.length >= 4 ? fresh : activeWords;
+    const pool = cwSeed === 0 ? source : shuffleArray(source);
+    return buildCrossword(pool, showChinese);
+  }, [activeWords, cwSeed, cwUsedKeys, showChinese]);
   const [cwInputs, setCwInputs] = useState<Record<string, string>>({});
   const [cwChecked, setCwChecked] = useState(false);
+  const [cwActiveCell, setCwActiveCell] = useState<string | null>(null);
+
+  const cwLetterBank = useMemo(() => {
+    const letters = new Set<string>();
+    crossword.cells.forEach((row) =>
+      row.forEach((ch) => {
+        if (ch) letters.add(ch);
+      })
+    );
+    return Array.from(letters).sort();
+  }, [crossword]);
+
+  const focusCwCell = (r: number, c: number) => {
+    if (r < 0 || c < 0 || r >= crossword.rows || c >= crossword.cols) return;
+    if (!crossword.cells[r]?.[c]) return;
+    const key = `${r}-${c}`;
+    setCwActiveCell(key);
+    const el = document.querySelector<HTMLInputElement>(`input[data-cw-cell="${key}"]`);
+    el?.focus();
+  };
+
+  const handleCwBankLetter = (letter: string) => {
+    let targetKey = cwActiveCell;
+    if (!targetKey) {
+      outer: for (let r = 0; r < crossword.rows; r++) {
+        for (let c = 0; c < crossword.cols; c++) {
+          if (crossword.cells[r][c] && !cwInputs[`${r}-${c}`]) {
+            targetKey = `${r}-${c}`;
+            break outer;
+          }
+        }
+      }
+    }
+    if (!targetKey) return;
+    setCwActiveCell(targetKey);
+    setCwInputs((prev) => ({ ...prev, [targetKey as string]: letter }));
+    setCwChecked(false);
+    const [rr, cc] = targetKey.split("-").map(Number);
+    if (letter) {
+      if (crossword.cells[rr]?.[cc + 1]) focusCwCell(rr, cc + 1);
+      else if (crossword.cells[rr + 1]?.[cc]) focusCwCell(rr + 1, cc);
+    }
+  };
+
+  useEffect(() => {
+    setCwUsedKeys([]);
+  }, [activeWords]);
 
   useEffect(() => {
     setCwInputs({});
@@ -363,7 +478,16 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
 
   /* ===== 2. SPEED MATCH STATE ===== */
   const [matchRound, setMatchRound] = useState(0);
-  const matchPairs = useMemo(() => shuffleArray(activeWords).slice(0, 6), [activeWords, matchRound]);
+  const [matchUsedKeys, setMatchUsedKeys] = useState<string[]>([]);
+  useEffect(() => {
+    setMatchUsedKeys([]);
+  }, [activeWords]);
+  const matchPairs = useMemo(() => {
+    const used = new Set(matchUsedKeys);
+    const unseen = activeWords.filter((w) => !used.has(normRushWord(w.word)));
+    const pool = unseen.length >= 4 ? unseen : activeWords;
+    return shuffleArray(pool).slice(0, 6);
+  }, [activeWords, matchRound, matchUsedKeys]);
   const matchLeft = useMemo(() => shuffleArray(matchPairs), [matchPairs]);
   const matchRight = useMemo(() => shuffleArray(matchPairs), [matchPairs]);
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
@@ -408,6 +532,11 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
         const finalSec = Number(((Date.now() - start) / 1000).toFixed(1));
         setMatchElapsedSec(finalSec);
         setBestMatchSec((prev) => (prev === null ? finalSec : Math.min(prev, finalSec)));
+        const newlyUsed = matchPairs.map((p) => normRushWord(p.word));
+        setMatchUsedKeys((prev) => {
+          const merged = Array.from(new Set([...prev, ...newlyUsed]));
+          return merged.length >= activeWords.length ? [] : merged;
+        });
       }
     } else {
       setMatchWrong(targetWord);
@@ -416,6 +545,32 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
     }
   };
 
+  useEffect(() => {
+    if (game !== "match" || matchDone) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[1-6]$/.test(e.key)) {
+        const item = matchLeft[Number(e.key) - 1];
+        if (item && !matchedSet[item.word]) {
+          e.preventDefault();
+          if (!matchStartMs) setMatchStartMs(Date.now());
+          setSelectedWord(item.word);
+        }
+      } else if (/^[a-fA-F]$/.test(e.key) && selectedWord) {
+        const idx = e.key.toUpperCase().charCodeAt(0) - 65;
+        const item = matchRight[idx];
+        if (item && !matchedSet[item.word]) {
+          e.preventDefault();
+          handleMatchMeaning(item.word);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [game, matchDone, matchLeft, matchRight, matchedSet, selectedWord, matchStartMs]);
+
   /* ===== 3. 60-SECOND BLITZ STATE ===== */
   const [blitzActive, setBlitzActive] = useState(false);
   const [blitzTime, setBlitzTime] = useState(60);
@@ -423,8 +578,37 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
   const [blitzScore, setBlitzScore] = useState(0);
   const [blitzBest, setBlitzBest] = useState(0);
   const [blitzStreak, setBlitzStreak] = useState(0);
-  const [blitzIdx, setBlitzIdx] = useState(0);
+  const [blitzQueue, setBlitzQueue] = useState<FunPackWord[]>([]);
+  const [blitzPoolExhausted, setBlitzPoolExhausted] = useState(false);
+  const [blitzClearedKeys, setBlitzClearedKeys] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.localStorage.getItem("exam4cet6wai_blitz_cleared_v1");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const [blitzFeedback, setBlitzFeedback] = useState<"idle" | "hit" | "miss">("idle");
+
+  const blitzClearedSet = useMemo(() => new Set(blitzClearedKeys), [blitzClearedKeys]);
+  const blitzPlayable = useMemo(
+    () => activeWords.filter((w) => !blitzClearedSet.has(normRushWord(w.word))),
+    [activeWords, blitzClearedSet]
+  );
+
+  const persistBlitzCleared = useCallback((next: string[]) => {
+    setBlitzClearedKeys(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("exam4cet6wai_blitz_cleared_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!blitzActive) return;
@@ -437,29 +621,41 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
     return () => window.clearInterval(id);
   }, [blitzActive, blitzTime, blitzHearts, blitzScore]);
 
-  const blitzWord = activeWords.length > 0 ? activeWords[blitzIdx % activeWords.length] : null;
+  const blitzWord = blitzQueue.length > 0 ? blitzQueue[0] : null;
   const blitzOptions = useMemo(() => {
     if (!blitzWord) return [];
-    const others = shuffleArray(activeWords.filter((w) => w.word !== blitzWord.word))
-      .slice(0, 3)
-      .map((w) => w.meaning);
-    while (others.length < 3) others.push("其他释义");
-    return shuffleArray([blitzWord.meaning, ...others]);
-  }, [blitzWord, activeWords, blitzIdx]);
+    const target = getGameMeaning(blitzWord, showChinese);
+    const others = shuffleArray(
+      activeWords.filter((w) => normRushWord(w.word) !== normRushWord(blitzWord.word))
+    )
+      .map((w) => getGameMeaning(w, showChinese))
+      .filter((m, idx, arr) => m && m !== target && arr.indexOf(m) === idx)
+      .slice(0, 3);
+    while (others.length < 3) others.push(showChinese ? "其他释义" : "another meaning");
+    return shuffleArray([target, ...others]);
+  }, [blitzWord, activeWords, showChinese]);
 
   const startBlitz = () => {
+    const source = blitzPlayable.length > 0 ? blitzPlayable : activeWords;
+    if (source.length === 0) return;
+    if (blitzPlayable.length === 0) {
+      const inScope = new Set(activeWords.map((w) => normRushWord(w.word)));
+      persistBlitzCleared(blitzClearedKeys.filter((k) => !inScope.has(k)));
+    }
+    setBlitzQueue(shuffleArray(source));
+    setBlitzPoolExhausted(false);
     setBlitzActive(true);
     setBlitzTime(60);
     setBlitzHearts(3);
     setBlitzScore(0);
     setBlitzStreak(0);
-    setBlitzIdx(Math.floor(Math.random() * Math.max(1, activeWords.length)));
     setBlitzFeedback("idle");
   };
 
   const handleBlitzAnswer = (choice: string) => {
     if (!blitzActive || !blitzWord) return;
-    if (choice === blitzWord.meaning) {
+    const currentKey = normRushWord(blitzWord.word);
+    if (choice === getGameMeaning(blitzWord, showChinese)) {
       const nextStreak = blitzStreak + 1;
       const mult = nextStreak >= 6 ? 5 : nextStreak >= 4 ? 3 : nextStreak >= 2 ? 2 : 1;
       const nextScore = blitzScore + 10 * mult;
@@ -467,40 +663,104 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
       setBlitzScore(nextScore);
       setBlitzBest((b) => Math.max(b, nextScore));
       setBlitzFeedback("hit");
+      if (!blitzClearedSet.has(currentKey)) {
+        persistBlitzCleared([...blitzClearedKeys, currentKey]);
+      }
     } else {
       setBlitzStreak(0);
       setBlitzHearts((h) => Math.max(0, h - 1));
       setBlitzFeedback("miss");
     }
-    setBlitzIdx((i) => i + 1);
+    // Dynamically remove the shown word from this run so it never repeats in one run
+    const nextQueue = blitzQueue.slice(1);
+    setBlitzQueue(nextQueue);
+    if (nextQueue.length === 0) {
+      setBlitzPoolExhausted(true);
+      setBlitzActive(false);
+    }
   };
 
+  useEffect(() => {
+    if (game !== "blitz" || !blitzActive || !blitzWord) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[1-4]$/.test(e.key)) {
+        const opt = blitzOptions[Number(e.key) - 1];
+        if (opt) {
+          e.preventDefault();
+          handleBlitzAnswer(opt);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [game, blitzActive, blitzWord, blitzOptions]);
+
   /* ===== 4. WORD SCRAMBLE STATE ===== */
-  const [scrambleIdx, setScrambleIdx] = useState(0);
+  const [scrambleQueue, setScrambleQueue] = useState<FunPackWord[]>([]);
   const [scramblePicked, setScramblePicked] = useState<number[]>([]);
   const [scrambleStreak, setScrambleStreak] = useState(0);
   const [scrambleStatus, setScrambleStatus] = useState<"idle" | "correct" | "wrong">("idle");
 
-  const scrambleItem = activeWords.length > 0 ? activeWords[scrambleIdx % activeWords.length] : null;
+  useEffect(() => {
+    setScrambleQueue(shuffleArray(activeWords));
+  }, [activeWords]);
+
+  const scrambleItem = scrambleQueue.length > 0 ? scrambleQueue[0] : null;
   const scrambleTarget = (scrambleItem?.word || "").replace(/[^a-zA-Z]/g, "").toLowerCase();
   const scrambleTiles = useMemo(() => {
     const chars = scrambleTarget.split("");
     return shuffleArray(chars.map((ch, idx) => ({ ch, idx })));
-  }, [scrambleTarget, scrambleIdx]);
+  }, [scrambleTarget, scrambleQueue.length]);
 
   useEffect(() => {
     setScramblePicked([]);
     setScrambleStatus("idle");
-  }, [scrambleIdx, activeWords]);
+  }, [scrambleItem]);
+
+  const advanceScramble = () => {
+    setScrambleQueue((prev) => prev.slice(1));
+  };
 
   const scrambleBuilt = scramblePicked.map((tilePos) => scrambleTiles[tilePos]?.ch || "").join("");
 
-  const handlePickTile = (tilePos: number) => {
-    if (scramblePicked.includes(tilePos) || scrambleStatus === "correct") return;
-    const next = [...scramblePicked, tilePos];
-    setScramblePicked(next);
-    const built = next.map((p) => scrambleTiles[p]?.ch || "").join("");
-    if (built.length === scrambleTarget.length) {
+  const handlePickTile = useCallback(
+    (tilePos: number) => {
+      if (scramblePicked.includes(tilePos) || scrambleStatus === "correct") return;
+      const next = [...scramblePicked, tilePos];
+      setScramblePicked(next);
+      const built = next.map((p) => scrambleTiles[p]?.ch || "").join("");
+      if (built.length === scrambleTarget.length) {
+        if (built === scrambleTarget) {
+          setScrambleStatus("correct");
+          setScrambleStreak((s) => s + 1);
+          speak(scrambleTarget, accent);
+        } else {
+          setScrambleStatus("wrong");
+          setScrambleStreak(0);
+        }
+      } else {
+        setScrambleStatus("idle");
+      }
+    },
+    [scramblePicked, scrambleStatus, scrambleTiles, scrambleTarget, accent]
+  );
+
+  const handleScrambleTypeInput = (raw: string) => {
+    if (scrambleStatus === "correct") return;
+    const cleaned = raw.replace(/[^a-zA-Z]/g, "").toLowerCase();
+    const picked: number[] = [];
+    for (const ch of cleaned) {
+      const matchPos = scrambleTiles.findIndex((t, idx) => t.ch === ch && !picked.includes(idx));
+      if (matchPos !== -1) {
+        picked.push(matchPos);
+      }
+    }
+    setScramblePicked(picked);
+    const built = picked.map((p) => scrambleTiles[p]?.ch || "").join("");
+    if (built.length === scrambleTarget.length && scrambleTarget.length > 0) {
       if (built === scrambleTarget) {
         setScrambleStatus("correct");
         setScrambleStreak((s) => s + 1);
@@ -513,6 +773,36 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
       setScrambleStatus("idle");
     }
   };
+
+  useEffect(() => {
+    if (game !== "scramble" || !scrambleItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Enter" && scrambleStatus === "correct") {
+        e.preventDefault();
+        advanceScramble();
+        return;
+      }
+      if (e.key === "Backspace" && scrambleStatus !== "correct") {
+        e.preventDefault();
+        setScramblePicked((prev) => prev.slice(0, -1));
+        setScrambleStatus("idle");
+        return;
+      }
+      if (/^[a-zA-Z]$/.test(e.key) && scrambleStatus !== "correct") {
+        const ch = e.key.toLowerCase();
+        const matchPos = scrambleTiles.findIndex((t, idx) => t.ch === ch && !scramblePicked.includes(idx));
+        if (matchPos !== -1) {
+          e.preventDefault();
+          handlePickTile(matchPos);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [game, scrambleItem, scrambleStatus, scrambleTiles, scramblePicked, handlePickTile]);
 
   /* ===== 5. FUNNY STORY BLANKS STATE ===== */
   const storyTemplate = useMemo(() => {
@@ -587,6 +877,15 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
             <button
               type="button"
+              onClick={() => setSourceMode("wordbook")}
+              className={`rounded-md px-2.5 py-1 font-semibold ${
+                sourceMode === "wordbook" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              Wordbook
+            </button>
+            <button
+              type="button"
               onClick={() => setSourceMode("topic")}
               className={`rounded-md px-2.5 py-1 font-semibold ${
                 sourceMode === "topic" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"
@@ -605,8 +904,52 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             >
               My FlashCards ({deckCards.length})
             </button>
+            <label
+              title={showChineseOverridden ? "Local override" : "Inherited from Setup"}
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                checked={showChinese}
+                onChange={(e) => {
+                  setShowChinese(e.target.checked);
+                  setShowChineseOverridden(true);
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+              />
+              Chinese
+            </label>
           </div>
         </div>
+
+        {sourceMode === "wordbook" && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-600">
+              Wordbook {wbOverridden ? "(Local Override)" : "(From Setup)"}:
+            </span>
+            <select
+              value={selectedWordbookId}
+              onChange={(e) => {
+                setSelectedWordbookId(e.target.value);
+                setWbOverridden(true);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+            >
+              {wordbooks.length > 0 ? (
+                wordbooks.map((wb) => (
+                  <option key={wb.id} value={wb.id}>
+                    {wb.name} ({wb.total_words} words)
+                  </option>
+                ))
+              ) : (
+                <option value="cet6_core">CET-6 Official Syllabus Core (50 words)</option>
+              )}
+            </select>
+            <span className="text-[11px] text-slate-500">
+              {wordbookWords.length} words available in {wordbookName}
+            </span>
+          </div>
+        )}
 
         {sourceMode === "topic" && (
           <div className="space-y-2">
@@ -659,7 +1002,7 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             <span className="text-[11px] font-semibold text-slate-500 mr-1">
               Active Words ({activeWords.length}):
             </span>
-            {activeWords.map((w) => (
+            {activeWords.slice(0, 16).map((w) => (
               <span
                 key={w.word}
                 className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
@@ -668,7 +1011,7 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                   type="button"
                   onClick={() => speak(w.word, accent)}
                   className="font-semibold text-slate-900 hover:text-indigo-700"
-                  title={`${w.meaning} — click to hear`}
+                  title={`${getGameMeaning(w, showChinese)} — click to hear`}
                 >
                   {w.word}
                 </button>
@@ -693,6 +1036,11 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                 )}
               </span>
             ))}
+            {activeWords.length > 16 && (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                +{activeWords.length - 16} more
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -727,10 +1075,13 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
       {/* ========== GAME 0: TIMED WORD RUSH ========== */}
       {game === "timed_rush" && (
         <TimedWordRushGame
-          words={activeWords}
+          words={packWords.length > 0 ? packWords : activeWords}
           deckCards={deckCards}
           accent={accent}
-          topicLabel={sourceMode === "topic" ? activeTopic : "My FlashCards"}
+          topicLabel={activeTopic}
+          defaultWordbook={defaultWordbook}
+          defaultShowChinese={showChinese}
+          wordbooks={wordbooks}
         />
       )}
 
@@ -770,7 +1121,14 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
               </button>
               <button
                 type="button"
-                onClick={() => setCwSeed((s) => s + 1)}
+                onClick={() => {
+                  const usedNow = crossword.entries.map((e) => normRushWord(e.word));
+                  setCwUsedKeys((prev) => {
+                    const merged = Array.from(new Set([...prev, ...usedNow]));
+                    return merged.length >= activeWords.length ? [] : merged;
+                  });
+                  setCwSeed((s) => s + 1);
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" /> New Layout
@@ -810,12 +1168,37 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                         )}
                         <input
                           type="text"
+                          data-cw-cell={key}
                           maxLength={1}
                           value={val}
+                          onFocus={() => setCwActiveCell(key)}
                           onChange={(e) => {
                             const letter = e.target.value.replace(/[^a-zA-Z]/g, "").slice(-1).toUpperCase();
                             setCwInputs((prev) => ({ ...prev, [key]: letter }));
                             setCwChecked(false);
+                            if (letter) {
+                              if (crossword.cells[r]?.[c + 1]) focusCwCell(r, c + 1);
+                              else if (crossword.cells[r + 1]?.[c]) focusCwCell(r + 1, c);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "ArrowRight") {
+                              e.preventDefault();
+                              focusCwCell(r, c + 1);
+                            } else if (e.key === "ArrowLeft") {
+                              e.preventDefault();
+                              focusCwCell(r, c - 1);
+                            } else if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              focusCwCell(r + 1, c);
+                            } else if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              focusCwCell(r - 1, c);
+                            } else if (e.key === "Backspace" && !val) {
+                              e.preventDefault();
+                              if (crossword.cells[r]?.[c - 1]) focusCwCell(r, c - 1);
+                              else if (crossword.cells[r - 1]?.[c]) focusCwCell(r - 1, c);
+                            }
                           }}
                           aria-label={`Crossword row ${r + 1} col ${c + 1}`}
                           className={`h-8 w-8 rounded border text-center text-sm font-extrabold uppercase focus:border-indigo-500 focus:outline-none ${
@@ -823,6 +1206,8 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                               ? "border-emerald-400 bg-emerald-50 text-emerald-900"
                               : isWrong
                               ? "border-rose-400 bg-rose-50 text-rose-800"
+                              : cwActiveCell === key
+                              ? "border-indigo-500 bg-indigo-50 text-indigo-950"
                               : "border-slate-300 bg-white text-slate-900"
                           }`}
                         />
@@ -831,6 +1216,30 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                   })
                 )}
               </div>
+              {cwLetterBank.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1 max-w-md">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">
+                    Tap letters (or type + Arrow keys):
+                  </span>
+                  {cwLetterBank.map((ltr) => (
+                    <button
+                      key={ltr}
+                      type="button"
+                      onClick={() => handleCwBankLetter(ltr)}
+                      className="h-7 w-7 rounded-md border border-slate-300 bg-white text-xs font-extrabold text-slate-800 hover:border-indigo-400 hover:bg-indigo-50"
+                    >
+                      {ltr}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => handleCwBankLetter("")}
+                    className="h-7 rounded-md border border-slate-300 bg-slate-50 px-2 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -920,8 +1329,8 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <div className="text-[11px] font-bold uppercase text-slate-400">Words</div>
-                {matchLeft.map((item) => {
+                <div className="text-[11px] font-bold uppercase text-slate-400">Words (Keys 1–6)</div>
+                {matchLeft.map((item, idx) => {
                   const done = matchedSet[item.word];
                   const active = selectedWord === item.word;
                   return (
@@ -941,14 +1350,17 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                           : "border-slate-200 bg-white text-slate-900 hover:border-indigo-300"
                       }`}
                     >
+                      <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded bg-slate-100 text-[10px] font-extrabold text-slate-500">
+                        {idx + 1}
+                      </span>
                       {item.word}
                     </button>
                   );
                 })}
               </div>
               <div className="space-y-2">
-                <div className="text-[11px] font-bold uppercase text-slate-400">Meanings</div>
-                {matchRight.map((item) => {
+                <div className="text-[11px] font-bold uppercase text-slate-400">Meanings (Keys A–F)</div>
+                {matchRight.map((item, idx) => {
                   const done = matchedSet[item.word];
                   const wrong = matchWrong === item.word;
                   return (
@@ -965,7 +1377,10 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                           : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 disabled:opacity-70"
                       }`}
                     >
-                      {item.meaning}
+                      <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded bg-slate-100 text-[10px] font-extrabold text-slate-500">
+                        {String.fromCharCode(65 + idx)}
+                      </span>
+                      {getGameMeaning(item, showChinese)}
                     </button>
                   );
                 })}
@@ -1008,15 +1423,36 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-6 text-center space-y-3">
               <Flame className="mx-auto h-8 w-8 text-indigo-600" />
               <div className="text-base font-extrabold text-slate-900">
-                {blitzScore > 0 ? `Run Over! Final Score: ${blitzScore}` : "Ready for a 60-Second Vocab Sprint?"}
+                {blitzPoolExhausted
+                  ? `All words in pool completed! Final Score: ${blitzScore}`
+                  : blitzScore > 0
+                  ? `Run Over! Final Score: ${blitzScore}`
+                  : "Ready for a 60-Second Vocab Sprint?"}
               </div>
-              <button
-                type="button"
-                onClick={startBlitz}
-                className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-              >
-                {blitzScore > 0 ? "Play Again" : "Start 60s Blitz"}
-              </button>
+              <div className="text-xs text-slate-500">
+                Remaining unsolved in pool: <strong>{blitzPlayable.length}</strong> / {activeWords.length} (no repeats in a run)
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={startBlitz}
+                  className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                >
+                  {blitzScore > 0 ? "Play Again" : "Start 60s Blitz"}
+                </button>
+                {blitzPlayable.length < activeWords.length && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const inScope = new Set(activeWords.map((w) => normRushWord(w.word)));
+                      persistBlitzCleared(blitzClearedKeys.filter((k) => !inScope.has(k)));
+                    }}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Reset Cleared
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             blitzWord && (
@@ -1049,13 +1485,16 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                 </div>
 
                 <div className="grid gap-2.5 sm:grid-cols-2">
-                  {blitzOptions.map((opt) => (
+                  {blitzOptions.map((opt, idx) => (
                     <button
                       key={opt}
                       type="button"
                       onClick={() => handleBlitzAnswer(opt)}
                       className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-xs font-semibold text-slate-800 hover:border-indigo-400 hover:bg-indigo-50/50"
                     >
+                      <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded bg-slate-100 text-[10px] font-extrabold text-slate-500">
+                        {idx + 1}
+                      </span>
                       {opt}
                     </button>
                   ))}
@@ -1067,12 +1506,26 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
       )}
 
       {/* ========== GAME 4: WORD SCRAMBLE ========== */}
+      {game === "scramble" && !scrambleItem && activeWords.length > 0 && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-6 text-center space-y-3">
+          <div className="text-base font-extrabold text-slate-900">
+            All {activeWords.length} words in this run completed!
+          </div>
+          <button
+            type="button"
+            onClick={() => setScrambleQueue(shuffleArray(activeWords))}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+          >
+            Start New Shuffled Run
+          </button>
+        </div>
+      )}
       {game === "scramble" && scrambleItem && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Word Scramble Builder</h3>
-              <p className="text-xs text-slate-500">Tap the scrambled letter tiles in order to spell the word.</p>
+              <p className="text-xs text-slate-500">Tap the scrambled letter tiles or type the word directly on your keyboard.</p>
             </div>
             <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
               Streak: {scrambleStreak}
@@ -1083,8 +1536,10 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             <div className="text-xs font-semibold text-slate-500">
               {scrambleItem.pos ? `(${scrambleItem.pos}) ` : ""}Meaning Clue
             </div>
-            <div className="text-base font-extrabold text-slate-900">{scrambleItem.meaning}</div>
-            {scrambleItem.meaning_en && (
+            <div className="text-base font-extrabold text-slate-900">
+              {getGameMeaning(scrambleItem, showChinese)}
+            </div>
+            {showChinese && scrambleItem.meaning_en && (
               <div className="text-xs text-slate-500">{scrambleItem.meaning_en}</div>
             )}
             <button
@@ -1148,11 +1603,30 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             })}
           </div>
 
+          {/* Type-in Input (synced with clicked tiles) */}
+          <div className="mx-auto max-w-sm">
+            <input
+              type="text"
+              value={scrambleBuilt}
+              onChange={(e) => handleScrambleTypeInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && scrambleStatus === "correct") {
+                  e.preventDefault();
+                  advanceScramble();
+                }
+              }}
+              placeholder="Or type the word here (Backspace to undo, Enter for next)..."
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-slate-900 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
           <div className="flex items-center justify-center gap-2 pt-1">
             {scrambleStatus === "correct" ? (
               <button
                 type="button"
-                onClick={() => setScrambleIdx((i) => i + 1)}
+                onClick={advanceScramble}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
               >
                 Awesome! Next Word →
@@ -1171,7 +1645,7 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScrambleIdx((i) => i + 1)}
+                  onClick={advanceScramble}
                   className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Skip Word
@@ -1235,35 +1709,37 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
             {storyParts.tokens.map((tok, i) => {
               if (tok.type === "text") return <span key={i}>{tok.value}</span>;
               const bIdx = tok.blankIdx ?? 0;
-              const filled = storyFills[bIdx];
-              const isRight = storyChecked && filled === tok.value;
-              const isWrong = storyChecked && filled && filled !== tok.value;
+              const filled = storyFills[bIdx] || "";
+              const isRight = storyChecked && filled.trim().toLowerCase() === tok.value.toLowerCase();
+              const isWrong = storyChecked && filled.trim() !== "" && filled.trim().toLowerCase() !== tok.value.toLowerCase();
               return (
-                <button
+                <input
                   key={i}
-                  type="button"
-                  onClick={() => {
-                    if (filled) {
-                      setStoryFills((prev) => {
-                        const copy = { ...prev };
-                        delete copy[bIdx];
-                        return copy;
-                      });
-                      setStoryChecked(false);
-                    }
+                  type="text"
+                  value={filled}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStoryFills((prev) => {
+                      const copy = { ...prev };
+                      if (!val) delete copy[bIdx];
+                      else copy[bIdx] = val;
+                      return copy;
+                    });
+                    setStoryChecked(false);
                   }}
-                  className={`mx-1 inline-flex min-w-[84px] items-center justify-center rounded-lg border-2 px-2.5 py-0.5 text-xs font-extrabold transition-colors ${
+                  placeholder={`blank ${bIdx + 1}`}
+                  aria-label={`Story blank ${bIdx + 1}`}
+                  style={{ width: `${Math.max(8, Math.max(filled.length, tok.value.length) + 2)}ch` }}
+                  className={`mx-1 inline-block rounded-lg border-2 px-2 py-0.5 text-center text-xs font-extrabold transition-colors focus:outline-none ${
                     isRight
                       ? "border-emerald-400 bg-emerald-50 text-emerald-800"
                       : isWrong
                       ? "border-rose-400 bg-rose-50 text-rose-800"
                       : filled
                       ? "border-indigo-400 bg-indigo-50 text-indigo-800"
-                      : "border-dashed border-slate-400 bg-white text-slate-400"
+                      : "border-dashed border-slate-400 bg-white text-slate-700"
                   }`}
-                >
-                  {filled || `blank ${bIdx + 1}`}
-                </button>
+                />
               );
             })}
           </div>
@@ -1292,8 +1768,10 @@ export function FunPlayPanel({ deckCards, accent, onCardSaved }: Props) {
                   }`}
                 >
                   {w}
-                  {meta?.meaning && (
-                    <span className="ml-1.5 font-normal text-slate-500">({meta.meaning})</span>
+                  {meta && (
+                    <span className="ml-1.5 font-normal text-slate-500">
+                      ({getGameMeaning(meta, showChinese)})
+                    </span>
                   )}
                 </button>
               );
@@ -1311,7 +1789,7 @@ const RUSH_BEST_KEY = "exam4cet6wai_timed_word_rush_best";
 const RUSH_SUCCEEDED_KEY = "exam4cet6wai_timed_word_rush_succeeded";
 const WORD_FUSE_SECS = 10;
 
-type RushScope = "cet6" | "my_flashcards" | "interest_pack" | "all";
+type RushScope = "wordbook" | "my_flashcards" | "interest_pack" | "all";
 
 const CET6_BUILTIN_RUSH_WORDS: FunPackWord[] = [
   { word: "alleviate", pos: "v.", meaning: "缓解，减轻", meaning_en: "make pain or difficulty less severe" },
@@ -1369,15 +1847,57 @@ function TimedWordRushGame({
   deckCards,
   accent,
   topicLabel,
+  defaultWordbook = "cet6_core",
+  defaultShowChinese = true,
+  wordbooks = [],
 }: {
   words: FunPackWord[];
   deckCards: VocabCard[];
   accent: "en-US" | "en-GB";
   topicLabel: string;
+  defaultWordbook?: string;
+  defaultShowChinese?: boolean;
+  wordbooks?: WordbookCatalogItem[];
 }) {
   const [duration, setDuration] = useState<30 | 60 | 90>(60);
-  const [scope, setScope] = useState<RushScope>("cet6");
+  const [scope, setScope] = useState<RushScope>("wordbook");
+  const [bookId, setBookId] = useState<string>(defaultWordbook || "cet6_core");
+  const [bookOverridden, setBookOverridden] = useState(false);
+  const [bookWords, setBookWords] = useState<FunPackWord[]>([]);
+  const [bookTitle, setBookTitle] = useState<string>("CET-6 Official Syllabus Core");
   const [revealOnTimeout, setRevealOnTimeout] = useState<boolean>(false);
+  const [showChinese, setShowChinese] = useState<boolean>(defaultShowChinese);
+  const [showChineseOverridden, setShowChineseOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!showChineseOverridden) {
+      setShowChinese(defaultShowChinese);
+    }
+  }, [defaultShowChinese, showChineseOverridden]);
+
+  useEffect(() => {
+    if (!bookOverridden && defaultWordbook) {
+      setBookId(defaultWordbook);
+    }
+  }, [defaultWordbook, bookOverridden]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .flashcardsWordbookWords(bookId)
+      .then((res) => {
+        if (!active) return;
+        setBookWords(res.words || []);
+        setBookTitle(res.name || bookId);
+      })
+      .catch(() => {
+        if (!active) return;
+        setBookWords([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookId]);
   const [succeededWords, setSucceededWords] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try {
@@ -1425,7 +1945,8 @@ function TimedWordRushGame({
     [deckCards]
   );
 
-  const cet6Pool = useMemo(() => {
+  const wordbookPool = useMemo(() => {
+    if (bookWords.length > 0) return dedupeRushWords(bookWords);
     const userCet6 = deckCards
       .filter((c) => (c.deck_id || "").toLowerCase().startsWith("cet6"))
       .map((c) => ({
@@ -1436,14 +1957,14 @@ function TimedWordRushGame({
         phonetic: c.phonetic || "",
       }));
     return dedupeRushWords([...userCet6, ...CET6_BUILTIN_RUSH_WORDS]);
-  }, [deckCards]);
+  }, [bookWords, deckCards]);
 
   const scopePool = useMemo(() => {
-    if (scope === "cet6") return cet6Pool;
+    if (scope === "wordbook") return wordbookPool;
     if (scope === "my_flashcards") return dedupeRushWords(deckAsFunWords);
     if (scope === "interest_pack") return dedupeRushWords(words);
-    return dedupeRushWords([...cet6Pool, ...deckAsFunWords, ...words]);
-  }, [scope, cet6Pool, deckAsFunWords, words]);
+    return dedupeRushWords([...wordbookPool, ...deckAsFunWords, ...words]);
+  }, [scope, wordbookPool, deckAsFunWords, words]);
 
   const playable = useMemo(
     () => scopePool.filter((w) => !succeededSet.has(normRushWord(w.word))),
@@ -1453,15 +1974,15 @@ function TimedWordRushGame({
   const clearedInScope = scopePool.length - playable.length;
 
   const scopeLabel =
-    scope === "cet6"
-      ? "CET-6"
+    scope === "wordbook"
+      ? bookTitle
       : scope === "my_flashcards"
       ? "My FlashCards"
       : scope === "interest_pack"
       ? topicLabel
       : "All Words";
 
-  const currentWord = queue.length > 0 ? queue[idx % queue.length] : null;
+  const currentWord = queue.length > 0 ? queue[0] : null;
   const cleanTarget = currentWord ? currentWord.word.replace(/[^a-zA-Z]/g, "").toLowerCase() : "";
 
   const persistSucceeded = useCallback((nextList: string[]) => {
@@ -1505,13 +2026,13 @@ function TimedWordRushGame({
   );
 
   const advanceWord = useCallback(
-    (nextIdx: number, nextQueue: FunPackWord[] = queue) => {
+    (_nextIdx: number, nextQueue: FunPackWord[] = queue) => {
       if (nextQueue.length === 0) {
         setRunning(false);
         setFinished(true);
         return;
       }
-      setIdx(nextIdx % nextQueue.length);
+      setIdx(0);
       setTyped("");
       setRevealedCount(1);
       setFuseLeft(WORD_FUSE_SECS);
@@ -1540,7 +2061,16 @@ function TimedWordRushGame({
               : "Time's up! Next word ->",
             tone: "bad",
           });
-          setIdx((prev) => (queue.length > 0 ? (prev + 1) % queue.length : 0));
+          // Dynamically remove the timed-out word from this run so it never repeats
+          setQueue((prev) => {
+            const next = prev.slice(1);
+            if (next.length === 0) {
+              setRunning(false);
+              setFinished(true);
+            }
+            return next;
+          });
+          setIdx(0);
           setTyped("");
           setRevealedCount(1);
           return WORD_FUSE_SECS;
@@ -1549,7 +2079,7 @@ function TimedWordRushGame({
       });
     }, 100);
     return () => window.clearInterval(id);
-  }, [running, currentWord?.word, revealOnTimeout, queue.length]);
+  }, [running, currentWord?.word, revealOnTimeout]);
 
   useEffect(() => {
     if (!finished) return;
@@ -1616,8 +2146,25 @@ function TimedWordRushGame({
       text: revealOnTimeout ? `Skipped "${currentWord.word}"` : "Skipped! Next word ->",
       tone: "bad",
     });
-    advanceWord(idx + 1);
+    const nextQueue = queue.slice(1);
+    setQueue(nextQueue);
+    advanceWord(0, nextQueue);
   };
+
+  const rushTiles = useMemo(() => {
+    if (!cleanTarget) return [];
+    return shuffleArray(cleanTarget.split("").map((ch, i) => ({ ch, i })));
+  }, [cleanTarget]);
+
+  const rushUsedTileIndices = useMemo(() => {
+    const used: number[] = [];
+    const cleaned = typed.replace(/[^a-zA-Z]/g, "").toLowerCase();
+    for (const ch of cleaned) {
+      const pos = rushTiles.findIndex((t, idx) => t.ch === ch && !used.includes(idx));
+      if (pos !== -1) used.push(pos);
+    }
+    return new Set(used);
+  }, [typed, rushTiles]);
 
   const maskedPattern = useMemo(() => {
     if (!cleanTarget) return "";
@@ -1680,7 +2227,7 @@ function TimedWordRushGame({
           <span className="font-semibold text-slate-600">Scope:</span>
           {(
             [
-              { id: "cet6", label: "CET-6" },
+              { id: "wordbook", label: "Wordbook" },
               { id: "my_flashcards", label: "My FlashCards" },
               { id: "interest_pack", label: "Interest Pack" },
               { id: "all", label: "All Words" },
@@ -1704,9 +2251,45 @@ function TimedWordRushGame({
               {opt.label}
             </button>
           ))}
+          {(scope === "wordbook" || scope === "all") && (
+            <select
+              value={bookId}
+              onChange={(e) => {
+                setBookId(e.target.value);
+                setBookOverridden(true);
+                setRunning(false);
+                setFinished(false);
+                setFeedback(null);
+              }}
+              title={bookOverridden ? "Local wordbook override" : "Inherited from Setup default wordbook"}
+              className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-800"
+            >
+              {wordbooks.length > 0 ? (
+                wordbooks.map((wb) => (
+                  <option key={wb.id} value={wb.id}>
+                    {wb.name} ({wb.total_words})
+                  </option>
+                ))
+              ) : (
+                <option value="cet6_core">CET-6 Official Syllabus Core (50)</option>
+              )}
+            </select>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={showChinese}
+              onChange={(e) => {
+                setShowChinese(e.target.checked);
+                setShowChineseOverridden(true);
+              }}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            Show Chinese
+          </label>
           <label className="inline-flex items-center gap-1.5 cursor-pointer select-none font-semibold text-slate-700">
             <input
               type="checkbox"
@@ -1834,7 +2417,7 @@ function TimedWordRushGame({
 
           <div className="text-center space-y-2 py-2">
             <div className="text-base font-bold text-slate-900">
-              {currentWord.meaning || currentWord.meaning_en}
+              {getGameMeaning(currentWord, showChinese)}
             </div>
             {currentWord.pos && (
               <div className="text-xs font-semibold text-slate-500">({currentWord.pos})</div>
@@ -1851,7 +2434,7 @@ function TimedWordRushGame({
               autoFocus
               value={typed}
               onChange={(e) => handleInputChange(e.target.value)}
-              placeholder="Type the English word fast..."
+              placeholder="Type the English word fast or tap letter tiles below..."
               className="flex-1 min-w-[200px] rounded-xl border-2 border-indigo-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
             />
             <button
@@ -1869,6 +2452,37 @@ function TimedWordRushGame({
               Skip
             </button>
           </div>
+
+          {rushTiles.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+              {rushTiles.map((t, pos) => {
+                const used = rushUsedTileIndices.has(pos);
+                return (
+                  <button
+                    key={`${t.i}-${pos}`}
+                    type="button"
+                    disabled={used}
+                    onClick={() => handleInputChange(`${typed}${t.ch}`)}
+                    className={`h-9 w-9 rounded-lg border text-sm font-extrabold uppercase transition-all ${
+                      used
+                        ? "border-slate-200 bg-slate-100 text-slate-300"
+                        : "border-indigo-200 bg-white text-slate-900 hover:border-indigo-500 hover:bg-indigo-50"
+                    }`}
+                  >
+                    {t.ch}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => handleInputChange(typed.slice(0, -1))}
+                disabled={!typed}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+              >
+                ⌫
+              </button>
+            </div>
+          )}
 
           {feedback && (
             <div

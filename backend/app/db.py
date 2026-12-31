@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS users (
     storage_limit_mb INTEGER NOT NULL DEFAULT 100,
     plan_tier TEXT NOT NULL DEFAULT 'free',
     plan_expires_at TEXT NOT NULL DEFAULT '',
+    default_wordbook TEXT NOT NULL DEFAULT 'cet6_core',
+    show_chinese INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -447,6 +449,8 @@ def init_db(db_path: Optional[Path] = None) -> None:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         migrations = [
             ("chat_retention_days", "ALTER TABLE users ADD COLUMN chat_retention_days INTEGER NOT NULL DEFAULT 30"),
+            ("default_wordbook", "ALTER TABLE users ADD COLUMN default_wordbook TEXT NOT NULL DEFAULT 'cet6_core'"),
+            ("show_chinese", "ALTER TABLE users ADD COLUMN show_chinese INTEGER NOT NULL DEFAULT 1"),
             ("username", "ALTER TABLE users ADD COLUMN username TEXT"),
             ("email", "ALTER TABLE users ADD COLUMN email TEXT"),
             ("password_hash", "ALTER TABLE users ADD COLUMN password_hash TEXT"),

@@ -23,6 +23,8 @@ export interface UserProfile {
   estimated_score: number;
   pdca_stage: "PLAN" | "DO" | "CHECK" | "ACT";
   chat_retention_days?: number;
+  default_wordbook?: string;
+  show_chinese?: boolean;
 }
 
 export interface SubsectionMethodology {

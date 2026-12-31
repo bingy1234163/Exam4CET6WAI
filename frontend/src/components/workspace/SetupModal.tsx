@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  BookOpen,
   Bug,
   Compass,
   Eye,
@@ -17,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useAudioCoordinator } from "@/lib/audio";
+import type { WordbookCatalogItem } from "@/lib/types";
 
 export type MenuPosition = "top" | "right" | "left";
 export type DeviceClass = "pc" | "tablet" | "mobile";
@@ -38,6 +40,11 @@ interface SetupModalProps {
   maxFontPx: number;
   onChangeDeviceFont: (dev: DeviceClass, px: number) => void;
   onResetFonts: () => void;
+  defaultWordbook: string;
+  wordbooks: WordbookCatalogItem[];
+  onChangeDefaultWordbook: (bookId: string) => void;
+  showChinese: boolean;
+  onChangeShowChinese: (show: boolean) => void;
   onOpenAccount: () => void;
   onOpenReport: () => void;
 }
@@ -59,6 +66,11 @@ export function SetupModal({
   maxFontPx,
   onChangeDeviceFont,
   onResetFonts,
+  defaultWordbook,
+  wordbooks,
+  onChangeDefaultWordbook,
+  showChinese,
+  onChangeShowChinese,
   onOpenAccount,
   onOpenReport,
 }: SetupModalProps) {
@@ -269,6 +281,47 @@ export function SetupModal({
                 Preview
               </button>
             </div>
+          </section>
+
+          {/* 4b. Global Default Wordbook Scope */}
+          <section className="space-y-2 border-t border-slate-100 pt-4">
+            <div className="flex items-center gap-1.5 font-bold text-slate-800">
+              <BookOpen className="h-3.5 w-3.5 text-indigo-600" />
+              Default Wordbook Scope (Global)
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Applies as the default vocabulary scope across FlashCard, Timed Word Rush, Fun Play, Arena, and Custom Exam. You can override it locally inside each tool.
+            </p>
+            <select
+              value={defaultWordbook}
+              onChange={(e) => onChangeDefaultWordbook(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800"
+            >
+              {wordbooks.length > 0 ? (
+                wordbooks.map((wb) => (
+                  <option key={wb.id} value={wb.id}>
+                    {wb.name} ({wb.total_words} words)
+                  </option>
+                ))
+              ) : (
+                <option value="cet6_core">CET-6 Official Syllabus Core (50 words)</option>
+              )}
+            </select>
+
+            <label className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer">
+              <div>
+                <div className="font-bold text-slate-800">Show Chinese Information (Global)</div>
+                <div className="text-[11px] text-slate-500">
+                  Show Chinese meanings/clues in FlashCard, word games, and Arena. Turn off for English-only immersion (overridable per tool).
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={showChinese}
+                onChange={(e) => onChangeShowChinese(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+            </label>
           </section>
 
           {/* 5. Quick Actions */}

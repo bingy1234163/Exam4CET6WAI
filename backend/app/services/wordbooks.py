@@ -338,6 +338,38 @@ for _wb in WORDBOOK_CATALOG:
     )
 
 
+def get_wordbook_by_id(book_id: str) -> Optional[Dict[str, Any]]:
+    return next((wb for wb in WORDBOOK_CATALOG if wb["id"] == book_id), None)
+
+
+def get_wordbook_words(book_id: str, limit: int = 0) -> Dict[str, Any]:
+    wb = get_wordbook_by_id(book_id)
+    if not wb:
+        raise ValueError(f"Unknown wordbook: {book_id}")
+    items = wb["items"]
+    selected = items[:limit] if limit and limit > 0 else items
+    words = [
+        {
+            "word": str(item.get("word") or "").strip(),
+            "pos": str(item.get("pos") or ""),
+            "meaning": str(item.get("meaning") or ""),
+            "meaning_en": str(item.get("meaning_en") or ""),
+            "phonetic": str(item.get("phonetic") or ""),
+            "example": str(item.get("source_sentence") or ""),
+        }
+        for item in selected
+        if str(item.get("word") or "").strip()
+    ]
+    return {
+        "book_id": wb["id"],
+        "deck_id": wb["deck_id"],
+        "name": wb["name"],
+        "source": wb["source"],
+        "total_words": len(items),
+        "words": words,
+    }
+
+
 def list_wordbooks(conn: sqlite3.Connection, user_id: str) -> List[Dict[str, Any]]:
     existing = {
         str(r["word"]).strip().lower()

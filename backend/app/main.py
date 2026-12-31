@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 
@@ -128,6 +128,8 @@ from .services.flashcard_engine import (
     seed_cet6_wordbook,
 )
 from .services.wordbooks import (
+    get_wordbook_by_id,
+    get_wordbook_words,
     import_flashcard_file,
     list_wordbooks,
     load_wordbook,
@@ -343,6 +345,8 @@ def get_profile(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
             "estimated_score": user["estimated_score"],
             "pdca_stage": user["pdca_stage"],
             "chat_retention_days": user["chat_retention_days"] if "chat_retention_days" in user.keys() else 30,
+            "default_wordbook": (user["default_wordbook"] if "default_wordbook" in user.keys() and user["default_wordbook"] else "cet6_core"),
+            "show_chinese": bool(user["show_chinese"]) if "show_chinese" in user.keys() and user["show_chinese"] is not None else True,
         }
     finally:
         conn.close()
@@ -368,14 +372,24 @@ def update_profile(body: ProfileUpdate, user_id: str = Depends(get_user_id)) -> 
             if body.chat_retention_days is not None
             else (user["chat_retention_days"] if "chat_retention_days" in user.keys() else 30)
         )
+        default_wordbook = (
+            body.default_wordbook.strip()
+            if body.default_wordbook is not None and body.default_wordbook.strip()
+            else (user["default_wordbook"] if "default_wordbook" in user.keys() and user["default_wordbook"] else "cet6_core")
+        )
+        show_chinese = (
+            (1 if body.show_chinese else 0)
+            if body.show_chinese is not None
+            else (int(user["show_chinese"]) if "show_chinese" in user.keys() and user["show_chinese"] is not None else 1)
+        )
         conn.execute(
             """
             UPDATE users
             SET name = ?, target_score = ?, exam_date = ?, persona_version = ?,
-                avg_daily_minutes = ?, weekday_minutes_json = ?, chat_retention_days = ?
+                avg_daily_minutes = ?, weekday_minutes_json = ?, chat_retention_days = ?, default_wordbook = ?, show_chinese = ?
             WHERE id = ?
             """,
-            (name, target_score, exam_date, persona, avg_min, wk_map, retention_days, user_id),
+            (name, target_score, exam_date, persona, avg_min, wk_map, retention_days, default_wordbook, show_chinese, user_id),
         )
         if body.chat_retention_days is not None:
             prune_expired_chat_messages(conn, user_id=user_id)
@@ -586,6 +600,7 @@ def mp_create_room(
             mode=body.mode,
             topic=body.topic,
             include_bot=body.include_bot,
+            wordbook_id=body.wordbook_id,
         )
     finally:
         conn.close()
@@ -669,6 +684,7 @@ def mp_create_challenge(
             display_name=body.display_name,
             mode=body.mode,
             topic=body.topic,
+            wordbook_id=body.wordbook_id,
         )
     finally:
         conn.close()
@@ -918,7 +934,12 @@ def generate_custom_exam(
     try:
         focus_note = f" | Focus: {body.focus_section}" if body.focus_section != "full" else ""
         diff_note = f" | Difficulty: {body.difficulty}" if body.difficulty != "standard" else ""
-        combined_topic = f"{body.prompt.strip()}{focus_note}{diff_note}"[:200]
+        wb = get_wordbook_by_id(body.wordbook_id) if body.wordbook_id else None
+        wb_note = ""
+        if wb:
+            sample_words = [str(w.get("word") or "") for w in wb["items"][:8] if w.get("word")]
+            wb_note = f" | Wordbook: {wb['name']} ({', '.join(sample_words)})"
+        combined_topic = f"{body.prompt.strip()}{focus_note}{diff_note}{wb_note}"[:240]
         res = generate_and_save_exam(
             conn,
             topic=combined_topic,
@@ -936,6 +957,8 @@ def generate_custom_exam(
             "prompt": body.prompt.strip(),
             "focus_section": body.focus_section,
             "difficulty": body.difficulty,
+            "wordbook_id": wb["id"] if wb else None,
+            "wordbook_name": wb["name"] if wb else None,
         }
         return res
     except ValueError as exc:
@@ -1325,6 +1348,19 @@ def flashcards_wordbooks(user_id: str = Depends(get_user_id)) -> Dict[str, Any]:
         return {"wordbooks": list_wordbooks(conn, user_id)}
     finally:
         conn.close()
+
+
+@app.get("/api/flashcards/wordbooks/{book_id}/words")
+def flashcards_wordbook_words(
+    book_id: str,
+    limit: int = Query(default=0, ge=0, le=2000),
+    user_id: str = Depends(get_user_id),
+) -> Dict[str, Any]:
+    _ = user_id
+    try:
+        return get_wordbook_words(book_id=book_id, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/flashcards/wordbooks/{book_id}/load")

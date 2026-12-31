@@ -1511,6 +1511,63 @@ def test_wordbook_library_and_universal_file_import(client: TestClient) -> None:
     assert r_json.json()["imported"] == 1
 
 
+def test_global_default_wordbook_and_function_wordbook_scopes(client: TestClient) -> None:
+    headers = {"X-User-Id": "wordbook-scope-student"}
+
+    # 1. Profile defaults to cet6_core + show_chinese=True and persists global updates
+    p0 = client.get("/api/profile", headers=headers)
+    assert p0.status_code == 200
+    assert p0.json()["default_wordbook"] == "cet6_core"
+    assert p0.json()["show_chinese"] is True
+
+    p1 = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"default_wordbook": "awl_academic", "show_chinese": False},
+    )
+    assert p1.status_code == 200
+    assert p1.json()["default_wordbook"] == "awl_academic"
+    assert p1.json()["show_chinese"] is False
+
+    # 2. Wordbook words endpoint serves words directly for any book
+    wb_words = client.get("/api/flashcards/wordbooks/awl_academic/words?limit=15", headers=headers)
+    assert wb_words.status_code == 200
+    wb_body = wb_words.json()
+    assert wb_body["book_id"] == "awl_academic"
+    assert wb_body["total_words"] == 570
+    assert len(wb_body["words"]) == 15
+
+    # 3. Custom exam generation accepts local wordbook_id override
+    ex_res = client.post(
+        "/api/exams/generate-custom",
+        headers=headers,
+        json={
+            "prompt": "Academic research ethics and innovation",
+            "mode": "offline",
+            "wordbook_id": "oxford_b2_c1",
+        },
+    )
+    assert ex_res.status_code == 200
+    assert ex_res.json()["user_request"]["wordbook_id"] == "oxford_b2_c1"
+
+    # 4. Multiplayer Word Battle room accepts local wordbook_id override
+    room_res = client.post(
+        "/api/multiplayer/rooms",
+        headers=headers,
+        json={
+            "mode": "word_battle",
+            "topic": "AI & Tech",
+            "display_name": "ScopeHost",
+            "wordbook_id": "toefl_ielts",
+        },
+    )
+    assert room_res.status_code == 200
+    room_body = room_res.json()
+    assert "TOEFL" in room_body["topic"]
+    assert room_body["total_questions"] == 8
+
+
+
 
 
 

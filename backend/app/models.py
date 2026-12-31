@@ -14,6 +14,8 @@ class ProfileUpdate(BaseModel):
     avg_daily_minutes: Optional[int] = Field(default=None, ge=15, le=240)
     weekday_minutes_map: Optional[Dict[str, int]] = None
     chat_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
+    default_wordbook: Optional[str] = Field(default=None, max_length=60)
+    show_chinese: Optional[bool] = None
 
 
 class DiagnosticSubmission(BaseModel):
@@ -310,6 +312,7 @@ class CustomExamGenerateRequest(BaseModel):
     focus_section: Literal["full", "listening", "reading", "writing", "translation"] = "full"
     difficulty: Literal["foundation", "standard", "challenging"] = "standard"
     mode: Literal["auto", "llm", "offline"] = "auto"
+    wordbook_id: Optional[str] = Field(default=None, max_length=60)
 
 
 class SelfScoreCreateRequest(BaseModel):
@@ -330,6 +333,7 @@ class MpRoomCreateRequest(BaseModel):
     topic: str = Field(default="AI & Tech", max_length=100)
     display_name: str = Field(default="Player", max_length=40)
     include_bot: bool = True
+    wordbook_id: Optional[str] = Field(default=None, max_length=60)
 
 
 class MpRoomJoinRequest(BaseModel):
@@ -346,6 +350,7 @@ class MpChallengeCreateRequest(BaseModel):
     mode: Literal["word_battle", "mcq_duel"] = "word_battle"
     topic: str = Field(default="AI & Tech", max_length=100)
     display_name: str = Field(default="Challenger", max_length=40)
+    wordbook_id: Optional[str] = Field(default=None, max_length=60)
 
 
 class MpChallengeSubmitRequest(BaseModel):

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -13,7 +13,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { MainTab } from "@/lib/types";
+import type { MainTab, WordbookCatalogItem } from "@/lib/types";
 
 export interface ExamCatalogItem {
   id: string;
@@ -27,6 +27,8 @@ export interface ExamCatalogItem {
 interface Props {
   exams: ExamCatalogItem[];
   selectedExamId: string;
+  defaultWordbook?: string;
+  wordbooks?: WordbookCatalogItem[];
   onSelectAndLaunch: (examId: string, targetTab: MainTab) => void;
   onExamGenerated: (newExamId: string) => Promise<void> | void;
 }
@@ -67,11 +69,21 @@ function classifyExam(exam: ExamCatalogItem): "oob" | "custom" {
 export function CustomExamPanel({
   exams,
   selectedExamId,
+  defaultWordbook = "cet6_core",
+  wordbooks = [],
   onSelectAndLaunch,
   onExamGenerated,
 }: Props) {
   const [prompt, setPrompt] = useState("");
   const [title, setTitle] = useState("");
+  const [wordbookId, setWordbookId] = useState<string>(defaultWordbook || "cet6_core");
+  const [wordbookOverridden, setWordbookOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!wordbookOverridden && defaultWordbook) {
+      setWordbookId(defaultWordbook);
+    }
+  }, [defaultWordbook, wordbookOverridden]);
   const [focusSection, setFocusSection] = useState<
     "full" | "listening" | "reading" | "writing" | "translation"
   >("full");
@@ -113,6 +125,7 @@ export function CustomExamPanel({
         focus_section: focusSection,
         difficulty,
         mode: "auto",
+        wordbook_id: wordbookId || undefined,
       });
       setLastCreated({
         id: res.exam.id,
@@ -186,7 +199,32 @@ export function CustomExamPanel({
             />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                Wordbook Scope {wordbookOverridden ? "(Local Override)" : "(From Setup)"}
+              </label>
+              <select
+                value={wordbookId}
+                onChange={(e) => {
+                  setWordbookId(e.target.value);
+                  setWordbookOverridden(true);
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              >
+                <option value="">None (Topic Only)</option>
+                {wordbooks.length > 0 ? (
+                  wordbooks.map((wb) => (
+                    <option key={wb.id} value={wb.id}>
+                      {wb.name} ({wb.total_words})
+                    </option>
+                  ))
+                ) : (
+                  <option value="cet6_core">CET-6 Official Syllabus Core (50)</option>
+                )}
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">
                 Custom Exam Title (Optional)

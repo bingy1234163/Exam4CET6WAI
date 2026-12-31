@@ -26,8 +26,19 @@ type FilterMode = "due" | "all" | "new" | "leeches" | "mastered";
 type Rating = "again" | "hard" | "good" | "easy";
 
 interface Props {
+  defaultWordbook?: string;
+  defaultShowChinese?: boolean;
   onRefreshParent: () => void;
   onAskChat: (prompt: string, extra?: { section?: string }) => void;
+}
+
+function formatCardMeaning(card: { meaning?: string; meaning_en?: string; word?: string }, showChinese: boolean): string {
+  if (showChinese) {
+    return card.meaning || card.meaning_en || "";
+  }
+  if (card.meaning_en && card.meaning_en.trim()) return card.meaning_en.trim();
+  const stripped = (card.meaning || "").replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "").trim();
+  return stripped || "(English definition unavailable — use audio or AI Coach)";
 }
 
 function speakText(text: string, lang: "en-US" | "en-GB" = "en-US") {
@@ -51,7 +62,20 @@ function maskWordInSentence(sentence: string, word: string): string {
   return `${sentence} (Target: ______)`;
 }
 
-export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
+export function FlashcardStudio({
+  defaultWordbook = "cet6_core",
+  defaultShowChinese = true,
+  onRefreshParent,
+  onAskChat,
+}: Props) {
+  const [showChinese, setShowChinese] = useState<boolean>(defaultShowChinese);
+  const [showChineseOverridden, setShowChineseOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!showChineseOverridden) {
+      setShowChinese(defaultShowChinese);
+    }
+  }, [defaultShowChinese, showChineseOverridden]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
   const [wordbooks, setWordbooks] = useState<WordbookCatalogItem[]>([]);
   const [stats, setStats] = useState<FlashcardStats | null>(null);
@@ -69,6 +93,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
   const [checkResult, setCheckResult] = useState<"idle" | "correct" | "wrong">("idle");
   const [quizChoice, setQuizChoice] = useState<string>("");
   const [accent, setAccent] = useState<"en-US" | "en-GB">("en-US");
+  const [listeningVoice, setListeningVoice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -117,18 +142,24 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
 
   const quizOptions = useMemo(() => {
     if (!activeCard) return [];
+    const targetMeaning = formatCardMeaning(activeCard, showChinese);
     const distractors = allCards
-      .filter((c) => c.id !== activeCard.id && c.meaning && c.meaning !== activeCard.meaning)
+      .filter((c) => c.id !== activeCard.id)
+      .map((c) => formatCardMeaning(c, showChinese))
+      .filter((m) => m && m !== targetMeaning)
       .slice(0, 12);
-    const picked = distractors.slice(0, 3).map((c) => c.meaning);
+    const picked = distractors.slice(0, 3);
+    const fallbacks = showChinese
+      ? ["临时性的；暂时的", "显著的；引人注目的", "复杂的；错综的"]
+      : ["temporary or short-lived", "notably significant or striking", "complex and multifaceted"];
     while (picked.length < 3) {
-      picked.push(["临时性的；暂时的", "显著的；引人注目的", "复杂的；错综的"][picked.length] || "其他释义");
+      picked.push(fallbacks[picked.length] || (showChinese ? "其他释义" : "another definition"));
     }
-    const combined = [activeCard.meaning, ...picked];
+    const combined = [targetMeaning, ...picked];
     // Deterministic shuffle per card id
     const seed = activeCard.id.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
     return combined.sort((a, b) => ((a.length * 13 + seed) % 17) - ((b.length * 13 + seed) % 17));
-  }, [activeCard, allCards]);
+  }, [activeCard, allCards, showChinese]);
 
   const handleRate = useCallback(
     async (rating: Rating) => {
@@ -157,16 +188,95 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
     [activeCard, busy, cardIdx, cards.length, filterMode, loadAll, onRefreshParent]
   );
 
-  // Keyboard shortcuts for Smart Flip mode: Space to reveal, 1-4 to rate
+  const startVoiceInput = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+    };
+    const Rec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Rec) {
+      setNotice("Voice input is not supported in this browser — type or tap letter tiles instead.");
+      return;
+    }
+    try {
+      const rec = new Rec();
+      rec.lang = accent;
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setListeningVoice(true);
+      rec.onresult = (ev) => {
+        const transcript = (ev.results?.[0]?.[0]?.transcript || "").trim();
+        if (transcript) {
+          setTypedAnswer(transcript.replace(/[^a-zA-Z\s-]/g, "").trim());
+        }
+      };
+      rec.onerror = () => setListeningVoice(false);
+      rec.onend = () => setListeningVoice(false);
+      rec.start();
+    } catch {
+      setListeningVoice(false);
+    }
+  }, [accent]);
+
+  const cardLetterTiles = useMemo(() => {
+    if (!activeCard) return [];
+    const chars = activeCard.word.replace(/[^a-zA-Z]/g, "").toLowerCase().split("");
+    const seed = activeCard.id.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+    return chars
+      .map((ch, idx) => ({ ch, idx }))
+      .sort((a, b) => ((a.ch.charCodeAt(0) * 17 + a.idx * 7 + seed) % 23) - ((b.ch.charCodeAt(0) * 17 + b.idx * 7 + seed) % 23));
+  }, [activeCard]);
+
+  const usedCardTileIndices = useMemo(() => {
+    const used: number[] = [];
+    const cleaned = typedAnswer.replace(/[^a-zA-Z]/g, "").toLowerCase();
+    for (const ch of cleaned) {
+      const pos = cardLetterTiles.findIndex((t, idx) => t.ch === ch && !used.includes(idx));
+      if (pos !== -1) used.push(pos);
+    }
+    return new Set(used);
+  }, [typedAnswer, cardLetterTiles]);
+
+  // Keyboard shortcuts: Smart Flip (Space + 1-4 rate) & Quick Recall Quiz (1-4 pick option, then 1-4 rate)
   useEffect(() => {
-    if (viewTab !== "study" || studyMode !== "flip" || !activeCard) return;
+    if (viewTab !== "study" || !activeCard) return;
+    if (studyMode !== "flip" && studyMode !== "quiz") return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-      if (e.code === "Space") {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (studyMode === "flip" && e.code === "Space") {
         e.preventDefault();
         setRevealed((r) => !r);
-      } else if (revealed && e.key === "1") {
+        return;
+      }
+      if (studyMode === "quiz" && !quizChoice && /^[1-4]$/.test(e.key)) {
+        const opt = quizOptions[Number(e.key) - 1];
+        if (opt) {
+          e.preventDefault();
+          setQuizChoice(opt);
+          setRevealed(true);
+        }
+        return;
+      }
+      if (revealed && e.key === "1") {
         void handleRate("again");
       } else if (revealed && e.key === "2") {
         void handleRate("hard");
@@ -178,7 +288,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewTab, studyMode, activeCard, revealed, handleRate]);
+  }, [viewTab, studyMode, activeCard, revealed, quizChoice, quizOptions, handleRate]);
 
   const handleLoadWordbook = async (bookId: string, batchSize: number) => {
     setBusy(true);
@@ -394,26 +504,58 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
           </button>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-          {(
-            [
-              ["study", "Study Modes"],
-              ["play", "Fun Play"],
-              ["browse", "Deck Cards"],
-              ["manage", "Add / Import"],
-            ] as const
-          ).map(([id, label]) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            title={showChineseOverridden ? "Local hint language override" : "Inherited from Setup"}
+            className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs"
+          >
+            <span className="px-1.5 text-[11px] font-semibold text-slate-500">Hints:</span>
             <button
-              key={id}
               type="button"
-              onClick={() => setViewTab(id)}
-              className={`rounded-md px-2.5 py-1 font-semibold ${
-                viewTab === id ? "bg-white text-indigo-700 shadow-2xs" : "text-slate-600"
+              onClick={() => {
+                setShowChinese(true);
+                setShowChineseOverridden(true);
+              }}
+              className={`rounded-md px-2 py-0.5 font-semibold ${
+                showChinese ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-white"
               }`}
             >
-              {label}
+              中文
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => {
+                setShowChinese(false);
+                setShowChineseOverridden(true);
+              }}
+              className={`rounded-md px-2 py-0.5 font-semibold ${
+                !showChinese ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-white"
+              }`}
+            >
+              EN
+            </button>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            {(
+              [
+                ["study", "Study Modes"],
+                ["play", "Fun Play"],
+                ["browse", "Deck Cards"],
+                ["manage", "Add / Import"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setViewTab(id)}
+                className={`rounded-md px-2.5 py-1 font-semibold ${
+                  viewTab === id ? "bg-white text-indigo-700 shadow-2xs" : "text-slate-600"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -428,6 +570,9 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
         <FunPlayPanel
           deckCards={allCards}
           accent={accent}
+          defaultWordbook={defaultWordbook}
+          defaultShowChinese={showChinese}
+          wordbooks={wordbooks}
           onCardSaved={() => {
             void loadAll();
             onRefreshParent();
@@ -594,17 +739,41 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                   <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-sm leading-relaxed text-slate-800">
                     {maskWordInSentence(activeCard.source_sentence, activeCard.word)}
                   </div>
-                  <div className="text-xs text-slate-600">
-                    Hint: <strong>{activeCard.pos}</strong> {activeCard.meaning}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <span>
+                      Hint ({showChinese ? "中文" : "EN"}): <strong>{activeCard.pos}</strong>{" "}
+                      {formatCardMeaning(activeCard, showChinese)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowChinese((v) => !v);
+                        setShowChineseOverridden(true);
+                      }}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      Switch to {showChinese ? "EN" : "中文"} Hint
+                    </button>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <input
                       type="text"
                       value={typedAnswer}
                       onChange={(e) => setTypedAnswer(e.target.value)}
-                      placeholder="Type the missing English word..."
-                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      placeholder="Type, speak, or tap letters below..."
+                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
+                    <button
+                      type="button"
+                      onClick={startVoiceInput}
+                      className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                        listeningVoice
+                          ? "border-rose-400 bg-rose-50 text-rose-700"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {listeningVoice ? "Listening..." : "Speak"}
+                    </button>
                     <button
                       type="submit"
                       className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
@@ -612,6 +781,36 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                       Check
                     </button>
                   </div>
+                  {cardLetterTiles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {cardLetterTiles.map((t, pos) => {
+                        const used = usedCardTileIndices.has(pos);
+                        return (
+                          <button
+                            key={`${t.idx}-${pos}`}
+                            type="button"
+                            disabled={used}
+                            onClick={() => setTypedAnswer((prev) => `${prev}${t.ch}`)}
+                            className={`h-8 w-8 rounded-lg border text-xs font-extrabold uppercase ${
+                              used
+                                ? "border-slate-200 bg-slate-100 text-slate-300"
+                                : "border-slate-300 bg-white text-slate-800 hover:border-indigo-400 hover:bg-indigo-50"
+                            }`}
+                          >
+                            {t.ch}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={!typedAnswer}
+                        onClick={() => setTypedAnswer((prev) => prev.slice(0, -1))}
+                        className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-600 disabled:opacity-40"
+                      >
+                        ⌫
+                      </button>
+                    </div>
+                  )}
                   {checkResult !== "idle" && (
                     <div
                       className={`rounded-lg px-3 py-2 text-xs font-semibold ${
@@ -649,14 +848,41 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                       </button>
                     )}
                   </div>
-                  <div className="mx-auto flex max-w-md gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600">
+                    <span>
+                      Hint ({showChinese ? "中文" : "EN"}): <strong>{activeCard.pos}</strong>{" "}
+                      {formatCardMeaning(activeCard, showChinese)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowChinese((v) => !v);
+                        setShowChineseOverridden(true);
+                      }}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      {showChinese ? "EN" : "中文"}
+                    </button>
+                  </div>
+                  <div className="mx-auto flex max-w-md flex-wrap gap-2 pt-1">
                     <input
                       type="text"
                       value={typedAnswer}
                       onChange={(e) => setTypedAnswer(e.target.value)}
-                      placeholder="Spell the word you heard..."
-                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      placeholder="Type, speak, or tap letters below..."
+                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
+                    <button
+                      type="button"
+                      onClick={startVoiceInput}
+                      className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                        listeningVoice
+                          ? "border-rose-400 bg-rose-50 text-rose-700"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {listeningVoice ? "Listening..." : "Speak"}
+                    </button>
                     <button
                       type="submit"
                       className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
@@ -664,6 +890,36 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                       Check
                     </button>
                   </div>
+                  {cardLetterTiles.length > 0 && (
+                    <div className="mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5">
+                      {cardLetterTiles.map((t, pos) => {
+                        const used = usedCardTileIndices.has(pos);
+                        return (
+                          <button
+                            key={`${t.idx}-${pos}`}
+                            type="button"
+                            disabled={used}
+                            onClick={() => setTypedAnswer((prev) => `${prev}${t.ch}`)}
+                            className={`h-8 w-8 rounded-lg border text-xs font-extrabold uppercase ${
+                              used
+                                ? "border-slate-200 bg-slate-100 text-slate-300"
+                                : "border-slate-300 bg-white text-slate-800 hover:border-indigo-400 hover:bg-indigo-50"
+                            }`}
+                          >
+                            {t.ch}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={!typedAnswer}
+                        onClick={() => setTypedAnswer((prev) => prev.slice(0, -1))}
+                        className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-600 disabled:opacity-40"
+                      >
+                        ⌫
+                      </button>
+                    </div>
+                  )}
                   {checkResult !== "idle" && (
                     <div
                       className={`mx-auto max-w-md rounded-lg px-3 py-2 text-xs font-semibold ${
@@ -696,7 +952,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                   <div className="grid gap-2 sm:grid-cols-2">
                     {quizOptions.map((opt, idx) => {
                       const picked = quizChoice === opt;
-                      const isRight = opt === activeCard.meaning;
+                      const isRight = opt === formatCardMeaning(activeCard, showChinese);
                       return (
                         <button
                           key={idx}
@@ -715,6 +971,9 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                               : "border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300"
                           }`}
                         >
+                          <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded bg-slate-100 text-[10px] font-extrabold text-slate-500">
+                            {idx + 1}
+                          </span>
                           {opt}
                         </button>
                       );
@@ -728,9 +987,15 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                 <div className="space-y-3 border-t border-slate-200 pt-4">
                   <div className="rounded-xl bg-slate-50 p-3.5 space-y-2 text-xs">
                     <div className="text-sm font-bold text-slate-900">
-                      {activeCard.meaning}
-                      {activeCard.meaning_en && (
-                        <span className="ml-2 font-normal text-slate-600">— {activeCard.meaning_en}</span>
+                      {showChinese ? (
+                        <>
+                          {activeCard.meaning}
+                          {activeCard.meaning_en && (
+                            <span className="ml-2 font-normal text-slate-600">— {activeCard.meaning_en}</span>
+                          )}
+                        </>
+                      ) : (
+                        formatCardMeaning(activeCard, false)
                       )}
                     </div>
                     {activeCard.source_sentence && (
@@ -881,7 +1146,7 @@ export function FlashcardStudio({ onRefreshParent, onAskChat }: Props) {
                     </button>
                   </div>
                 </div>
-                <div className="text-xs text-slate-700">{c.meaning}</div>
+                <div className="text-xs text-slate-700">{formatCardMeaning(c, showChinese)}</div>
                 {c.source_sentence && <div className="text-[11px] italic text-slate-500">{c.source_sentence}</div>}
                 <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
                   <span>
